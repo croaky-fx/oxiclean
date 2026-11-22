@@ -510,32 +510,55 @@ fn pkg_cache_dir(distro: &Distro) -> Option<PathBuf> {
 // ══════════════════════════════════════════════════
 
 // Caches under the user cache dir that a blanket `--cache`/`--all` wipe must
-// never touch. Split into two kinds because they're reported differently:
+// never touch. Split into three kinds because they're reported differently:
 //
 //   * `PROTECTED_MODEL_DIRS` — model weights. Protected **silently**: they are
 //     never cleaned by `--cache` *or* `--dev`, so mentioning them (let alone
 //     hinting "clean with --dev") would be a false promise. Just kept, quietly.
+//   * `PROTECTED_STATE_DIRS` — application data stored in the cache dir that is
+//     not a cache: an IDE's Local History, an editor's swap files. Kept
+//     **silently**, like the models: nothing else removes them, so a hint
+//     would point nowhere.
 //   * `PROTECTED_DEV_DIRS` — dev-tool caches that `--dev` owns and cleans with
 //     the correct per-tool command. When one of these is present we skip it
 //     here and print a single hint pointing the user at `--dev`.
 //
-// Both lists together are what `partition_cache_entries` protects from
+// All three lists together are what `partition_cache_entries` protects from
 // deletion; only the dev list drives the printed hint.
 
 /// Model-weight caches: multi-GB downloads a user grabbed on purpose (nobody
 /// clears a 40 GB model as routine cleanup). Not "leftovers", and not something
 /// `--dev` touches either — so `--cache` keeps them silently.
-const PROTECTED_MODEL_DIRS: &[&str] = &["huggingface", "torch"];
+const PROTECTED_MODEL_DIRS: &[&str] = &["huggingface", "torch", "whisper"];
+
+/// Application data kept in the cache dir that is not a cache. Deleting a cache
+/// costs a re-download; deleting these loses work. Top-level names, spelled as
+/// the applications create them.
+///
+/// * `JetBrains`: the system directory of the JetBrains IDEs. Besides indexes
+///   and caches it holds Local History, the edit record that rolls a file back
+///   without a commit.
+/// * `Google`: Android Studio's system directory (`Google/AndroidStudio<version>`),
+///   built on the same platform.
+/// * `vim`: Vim's swap, undo and backup files. Arch's `vim-runtime` points
+///   `directory`, `undodir` and `backupdir` at `vim/swap`, `vim/undo` and
+///   `vim/backup` here, and the swap file is how unsaved edits come back after
+///   a crash.
+///
+/// `--dev` doesn't clean them either, so like the models they are kept silently.
+const PROTECTED_STATE_DIRS: &[&str] = &["JetBrains", "Google", "vim"];
 
 /// Dev-tool caches that live under `~/.cache` but are owned by `--dev`. Wiping
 /// them from `--cache` would contradict `--dev`'s per-tool handling, so they're
 /// spared here and their presence prints a "use --dev" hint.
 const PROTECTED_DEV_DIRS: &[&str] = &["uv", "pip", "pipenv", "pypoetry", "deno", "ccache", "yarn"];
 
-/// Every top-level name protected from a `--cache` wipe (models + dev caches).
+/// Every top-level name protected from a `--cache` wipe (models, application
+/// state and dev caches).
 fn all_protected_dirs() -> Vec<&'static str> {
     PROTECTED_MODEL_DIRS
         .iter()
+        .chain(PROTECTED_STATE_DIRS.iter())
         .chain(PROTECTED_DEV_DIRS.iter())
         .copied()
         .collect()
@@ -716,8 +739,8 @@ fn entry_size(p: &Path, mounts: &Mounts) -> u64 {
 }
 
 /// True if any of the spared entries is a dev-tool cache (so we should print
-/// the `--dev` hint). Model caches are excluded — they're kept silently because
-/// nothing, not even `--dev`, removes them.
+/// the `--dev` hint). Model caches and application state are excluded — they're
+/// kept silently because nothing, not even `--dev`, removes them.
 fn skipped_has_dev_cache(skipped: &[String]) -> bool {
     skipped
         .iter()
@@ -813,18 +836,21 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
         }
     };
 
-    // Instead of wiping ~/.cache wholesale, spare the expensive/irreplaceable
-    // caches: model weights that cost gigabytes to re-download (HuggingFace,
-    // torch) and dev-tool caches that `--dev` manages deliberately with the
-    // right per-tool commands. A blanket wipe here would silently destroy a
-    // 40 GB model download — those belong to `--dev`, not `--cache`.
+    // Instead of wiping ~/.cache wholesale, spare what is expensive or has no
+    // other copy: model weights that cost gigabytes to re-download
+    // (HuggingFace, torch, whisper), application state that happens to live
+    // here (a JetBrains IDE's Local History, Vim's swap files), and dev-tool
+    // caches that `--dev` manages deliberately with the right per-tool
+    // commands. A blanket wipe here would silently destroy a 40 GB model
+    // download, or the unsaved edits of a session that crashed.
     let protected = protected_cache_names(&cache, helpers, aur_running);
     let (to_clean, skipped) = partition_cache_entries(&real_cache, &protected);
 
     // Only announce the skip when a dev-tool cache was actually spared, and
     // point the user at the flag that *can* clean it. Model caches (HuggingFace,
-    // torch) are kept silently: neither `--cache` nor `--dev` removes them, so
-    // naming them here would just be noise (and "clean with --dev" a false lead).
+    // torch, whisper) and application state (JetBrains, Vim) are kept silently:
+    // neither `--cache` nor `--dev` removes them, so naming them here would just
+    // be noise (and "clean with --dev" a false lead).
     if skipped_has_dev_cache(&skipped) {
         utils::skip("Some dev-tool caches skipped — remove them with --dev");
     }
@@ -2859,10 +2885,19 @@ mod tests {
         // The two model caches whose loss is catastrophic must stay in the model
         // list; representative dev caches must stay in the dev list. This guards
         // against anyone quietly dropping an entry from either.
-        for must in ["huggingface", "torch"] {
+        for must in ["huggingface", "torch", "whisper"] {
             assert!(
                 PROTECTED_MODEL_DIRS.contains(&must),
                 "{must} must stay in the protected model list"
+            );
+        }
+        // Where an application keeps work that exists nowhere else: an IDE's
+        // Local History (JetBrains, and Android Studio under Google) and Vim's
+        // swap, undo and backup files. Not caches that come back.
+        for must in ["JetBrains", "Google", "vim"] {
+            assert!(
+                PROTECTED_STATE_DIRS.contains(&must),
+                "{must} must stay in the protected application-state list"
             );
         }
         for must in ["uv", "pip", "ccache"] {
@@ -2871,12 +2906,19 @@ mod tests {
                 "{must} must stay in the protected dev-cache list"
             );
         }
-        // The two lists must not overlap — a name is either a silently-kept
-        // model or a dev cache that drives the hint, never both.
+        // The lists must not overlap — a name is a silently-kept model,
+        // silently-kept application state, or a dev cache that drives the
+        // hint; never two of them.
         for m in PROTECTED_MODEL_DIRS {
             assert!(
-                !PROTECTED_DEV_DIRS.contains(m),
-                "{m} must not be in both lists"
+                !PROTECTED_DEV_DIRS.contains(m) && !PROTECTED_STATE_DIRS.contains(m),
+                "{m} must be in one list only"
+            );
+        }
+        for s in PROTECTED_STATE_DIRS {
+            assert!(
+                !PROTECTED_DEV_DIRS.contains(s),
+                "{s} must not be in both the state and the dev-cache list"
             );
         }
     }
@@ -2887,6 +2929,11 @@ mod tests {
         // models, so hinting at it would mislead.
         assert!(!skipped_has_dev_cache(&["huggingface".to_string()]));
         assert!(!skipped_has_dev_cache(&["torch".to_string()]));
+        assert!(!skipped_has_dev_cache(&["whisper".to_string()]));
+        // Application state is the same: `--dev` cannot clean it either.
+        for state in PROTECTED_STATE_DIRS {
+            assert!(!skipped_has_dev_cache(&[state.to_string()]));
+        }
         // A dev cache present → hint fires.
         assert!(skipped_has_dev_cache(&["pip".to_string()]));
         // Mixed → still fires (there IS a dev cache to point at).
@@ -2929,6 +2976,63 @@ mod tests {
             "huggingface model cache must NEVER be selected for deletion"
         );
         assert!(skipped.contains(&"huggingface".to_string()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_partition_keeps_application_state_and_model_weights() {
+        use std::fs;
+        let base = std::env::temp_dir().join(format!("oxiclean_state_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // What each of them holds, laid out as the applications lay it out.
+        let kept = [
+            "whisper/small.pt",
+            "JetBrains/IntelliJIdea2026.1/LocalHistory/changes.storageData",
+            "Google/AndroidStudio2025.2/LocalHistory/changes.storageData",
+            "vim/swap/%home%u%notes.txt.swp",
+            "vim/undo/%home%u%notes.txt",
+            "vim/backup/%home%u%notes.txt~",
+        ];
+        // Next to them, caches that must still go. `google-chrome` and `vimb` (a
+        // browser) are here because `Google` and `vim` are protected by their
+        // exact names, so a different application's cache must not match them.
+        let disposable = [
+            "mozilla/firefox/cache2/entry",
+            "thumbnails/large/a.png",
+            "google-chrome/Default/Cache/data_0",
+            "vimb/webkit/cache",
+        ];
+        for file in kept.iter().chain(disposable.iter()) {
+            let path = base.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"x").unwrap();
+        }
+
+        let protected = protected_cache_names(&base, &[], false);
+        let (to_clean, skipped) = partition_cache_entries(&base, &protected);
+        let selected: Vec<String> = to_clean
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+
+        for name in ["whisper", "JetBrains", "Google", "vim"] {
+            assert!(
+                !selected.contains(&name.to_string()),
+                "{name} must never be selected for deletion"
+            );
+            assert!(skipped.contains(&name.to_string()), "{name} must be spared");
+        }
+        for name in ["mozilla", "thumbnails", "google-chrome", "vimb"] {
+            assert!(
+                selected.contains(&name.to_string()),
+                "{name} is a cache and must stay cleanable"
+            );
+        }
+        // Kept silently: `--dev` does not clean them, so there is nothing to
+        // point the user at.
+        assert!(!skipped_has_dev_cache(&skipped));
 
         let _ = fs::remove_dir_all(&base);
     }

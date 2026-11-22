@@ -70,10 +70,11 @@ $ oxiclean -A -y
 ## What it cleans
 
 **System stuff** (the default with `--all`):
-- `~/.cache` — the obvious stuff, but it **spares expensive caches**: HuggingFace/torch
-  model weights (multi-GB, and nobody clears a 40 GB model as routine cleanup) are kept
-  silently, and dev-tool caches that `--dev` owns are left for `--dev` to handle (with a
-  one-line hint so you know they were skipped).
+- `~/.cache` — the obvious stuff, but it **spares what is not a cache**: model weights
+  (HuggingFace, torch, whisper; multi-GB, and nobody clears a 40 GB model as routine
+  cleanup) and application data (a JetBrains IDE's Local History, Vim's swap files) are
+  kept silently, and dev-tool caches that `--dev` owns are left for `--dev` to handle
+  (with a one-line hint so you know they were skipped).
 - Package manager cache (pacman, apt, dnf, zypper, xbps, apk, portage...)
 - Orphaned packages — things nothing depends on anymore
 - AUR helper cache (paru, yay, trizen, etc.) — *every* helper you have installed,

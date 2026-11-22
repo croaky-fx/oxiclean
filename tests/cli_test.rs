@@ -221,3 +221,62 @@ fn test_skip_unknown_name_errors() {
         "an unknown --skip name should be a non-zero exit"
     );
 }
+
+/// A real run in a made-up home: what is not a cache stays, what is one goes.
+///
+/// `HOME` points at a directory made for this test and `XDG_CACHE_HOME` is
+/// unset, so `--cache` works on `<home>/.cache` and on nothing else.
+#[test]
+fn test_cache_run_keeps_application_state_and_model_weights() {
+    use std::fs;
+    use std::path::Path;
+
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("keep_state_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let cache = home.join(".cache");
+
+    let kept = [
+        "huggingface/hub/model.bin",
+        "torch/hub/checkpoints/net.pth",
+        "whisper/small.pt",
+        "JetBrains/IntelliJIdea2026.1/LocalHistory/changes.storageData",
+        "Google/AndroidStudio2025.2/LocalHistory/changes.storageData",
+        "vim/swap/%home%u%notes.txt.swp",
+    ];
+    let removed = [
+        "mozilla/firefox/cache2/entry",
+        "thumbnails/large/a.png",
+        "google-chrome/Default/Cache/data_0",
+        "vimb/webkit/cache",
+    ];
+    for file in kept.iter().chain(removed.iter()) {
+        let path = cache.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![0u8; 4096]).unwrap();
+    }
+
+    let output = oxiclean()
+        .env("HOME", &home)
+        .env_remove("XDG_CACHE_HOME")
+        .args(["--cache", "--yes"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    for file in kept {
+        assert!(cache.join(file).exists(), "{file} must survive --cache");
+    }
+    for file in removed {
+        assert!(
+            !cache.join(file).exists(),
+            "{file} is a cache and should have been removed"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&home);
+}

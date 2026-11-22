@@ -15,7 +15,8 @@ unit test that fails loudly if a refactor breaks it.
 
 | Kept | Why |
 |---|---|
-| `~/.cache/huggingface`, `~/.cache/torch` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
+| `~/.cache/huggingface`, `~/.cache/torch`, `~/.cache/whisper` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
+| `~/.cache/JetBrains`, `~/.cache/Google`, `~/.cache/vim` | Application data that sits in the cache directory but is not a cache. JetBrains IDEs keep their Local History there, the edit record that rolls a file back without a commit. Android Studio is built on the same platform and keeps its system directory under `Google`. Arch's Vim package points Vim's swap, undo and backup directories at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | `~/.cargo/bin` | Your installed binaries (`cargo-watch`, `rustfmt`), not a cache. |
 | pnpm store | Hardlinked into every `node_modules` on the disk. Deleting the directory silently breaks every project you have, so `pnpm store prune` is used instead. |
 | `~/.cache/pypoetry/virtualenvs` | Your environments. Only the download `cache/` is cleaned. |
@@ -489,8 +490,9 @@ regression guards:
   the store-path count that precedes it on the same line
 - The dev cleaner never targets `~/.cargo/bin`, `~/.cache/pypoetry/virtualenvs`,
   or `~/.gradle/wrapper`
-- `--cache` never selects a HuggingFace/torch model cache, and never claims a
-  model can be cleaned with `--dev` (it cannot)
+- `--cache` never selects a model cache (HuggingFace, torch, whisper) or
+  application data (JetBrains, Android Studio, Vim), and never says `--dev` can
+  clean either (it can't)
 - `--all` never enables `--dev` or `--trim`
 - trizen's clean stays scoped to the AUR cache, so a plain run cannot wipe every
   cached pacman package

@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **`--cache` no longer deletes data that applications keep in `~/.cache`.** Some of
+  what lives there can't be rebuilt. A JetBrains IDE stores its Local History in
+  `~/.cache/JetBrains`, the record that lets you roll a file back without a commit.
+  Android Studio is built on the same platform and keeps its system directory in
+  `~/.cache/Google`. Arch's Vim package points Vim's swap, undo and backup directories
+  at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash.
+  `--cache` now skips all of these without a message, the way it already skips the
+  model caches, and it keeps whisper's model weights in `~/.cache/whisper` as well.
+
 ## [1.9.0] - 2026-11-05
 
 ### Security
