@@ -2160,7 +2160,9 @@ fn test_a_cache_is_left_alone_when_the_mounts_cannot_be_listed() {
 /// Run before oxiclean starts, by `sh`: `$1` is the program, `$2` the machine's
 /// directory and the rest is for the program. The directories that are not
 /// links hold tools of the real machine and are covered by an empty file system
-/// (on a merged-/usr system they are links to /usr/bin, the made-up one).
+/// (on a merged-/usr system they are links to /usr/bin, the made-up one). So is
+/// /nix: oxiclean takes the store there for a Nix install, and a developer's own
+/// would put a Nix step into every machine.
 const MACHINE_PRELUDE: &str = r#"
 set -eu
 BIN=$1; W=$2; shift 2
@@ -2171,6 +2173,8 @@ for d in /bin /sbin /usr/sbin /usr/local/bin /usr/local/sbin; do
   if [ -d "$d" ] && [ ! -L "$d" ]; then "$M" -t tmpfs tmpfs "$d"; fi
 done
 "$M" -t tmpfs tmpfs /run
+# Nix is told by its store, and the real one would show through.
+if [ -d /nix ] && [ ! -L /nix ]; then "$M" -t tmpfs tmpfs /nix || true; fi
 . "$W/extra.sh"
 export HOME="${OXI_TEST_HOME:-$W/home}" PATH=/usr/bin LC_ALL=C NO_COLOR=1 TERM=dumb FAKE_LOG="$W/calls.log"
 exec "$BIN" "$@"
@@ -2307,6 +2311,22 @@ fn machines_can_be_made() -> bool {
         bare.start(&sh, &["-c", "exit 0"], "")
             .is_ok_and(|out| out.status.success())
     })
+}
+
+#[test]
+fn test_a_machine_does_not_show_the_nix_store_of_the_one_it_runs_on() {
+    // Without this the Gentoo tests below fail on any machine that has Nix:
+    // "Nix: detected", and a `nix-collect-garbage` that is not there.
+    if !machines_can_be_made() {
+        eprintln!("skipped: this machine cannot make one of its own to run on");
+        return;
+    }
+    let machine = Machine::new("machine_without_nix", "ID=probe\n");
+    let sh = machine.dir.join("bin/sh");
+    let out = machine
+        .start(&sh, &["-c", "test ! -e /nix/store"], "")
+        .unwrap();
+    assert!(out.status.success(), "{}", report(&out));
 }
 
 // What a distribution's orphaned packages are asked about, run on a made-up
