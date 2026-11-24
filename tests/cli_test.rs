@@ -1,14 +1,181 @@
-use std::process::Command;
+//! The real binary, run the way a person runs it, in a home directory made for
+//! each test.
+//!
+//! Every child runs under `env_clear()` with a `HOME` of its own and an empty
+//! directory as its `PATH`, so nothing here reads or removes anything of the
+//! developer's. The runs that delete (`--cache`, `--trash`, `--dev` without
+//! `--dry-run`) stay inside that home. `--all` looks at the whole system, so it
+//! is only ever run as a dry run.
 
-fn oxiclean() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_oxiclean"))
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A home directory made for one test, and removed when the test is over.
+struct Home {
+    dir: PathBuf,
+}
+
+impl Home {
+    fn new(name: &str) -> Home {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("cli_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // The empty directory that is the whole `PATH`: no npm, pip or go of
+        // the developer's can be found by a run.
+        fs::create_dir_all(dir.join(".local/bin")).unwrap();
+        Home { dir }
+    }
+
+    /// A home that has been lived in: caches, a trash with something in it,
+    /// and a document that no cleaning should come near.
+    fn lived_in(name: &str) -> Home {
+        let home = Home::new(name);
+        for rel in [
+            ".cache/mozilla/firefox/cache2/entry",
+            ".cache/thumbnails/large/a.png",
+            ".local/share/Trash/files/old.txt",
+            ".local/share/Trash/files/folder/inner.txt",
+            ".local/share/Trash/info/old.txt.trashinfo",
+            ".Trash/older.txt",
+            "Documents/thesis.txt",
+        ] {
+            home.put(rel);
+        }
+        home
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+
+    /// A file of 4 KiB at `rel`, with the directories above it.
+    fn put(&self, rel: &str) {
+        let path = self.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![1u8; 4096]).unwrap();
+    }
+
+    /// A link at `rel` that leads to `target`, which is not followed.
+    fn link(&self, rel: &str, target: &str) {
+        let path = self.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(self.path(target), path).unwrap();
+    }
+
+    /// Whether there is anything at `rel`; a link counts, and is not followed.
+    fn exists(&self, rel: &str) -> bool {
+        fs::symlink_metadata(self.path(rel)).is_ok()
+    }
+
+    /// The binary under test, with an environment of nothing but this home.
+    fn oxiclean(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oxiclean"));
+        command
+            .env_clear()
+            .env("HOME", &self.dir)
+            .env("PATH", self.path(".local/bin"))
+            .env("TERM", "dumb")
+            .env("NO_COLOR", "1")
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.oxiclean(args).output().unwrap()
+    }
+
+    /// A run that has to succeed; what it printed comes with the failure.
+    fn run_ok(&self, args: &[&str]) -> Output {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?}\n{}", report(&out));
+        out
+    }
+
+    fn assert_kept(&self, rels: &[&str], out: &Output) {
+        for rel in rels {
+            assert!(self.exists(rel), "{rel} must survive\n{}", report(out));
+        }
+    }
+
+    fn assert_removed(&self, rels: &[&str], out: &Output) {
+        for rel in rels {
+            assert!(
+                !self.exists(rel),
+                "{rel} should have been removed\n{}",
+                report(out)
+            );
+        }
+    }
+
+    /// Everything below the home with its size, or where a link leads: what a
+    /// dry run has to leave exactly as it found it.
+    fn snapshot(&self) -> Vec<String> {
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let rel = path.strip_prefix(base).unwrap().display().to_string();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                if meta.is_symlink() {
+                    let to = fs::read_link(&path).unwrap();
+                    out.push(format!("{rel} -> {}", to.display()));
+                } else if meta.is_dir() {
+                    out.push(format!("{rel}/"));
+                    walk(&path, base, out);
+                } else {
+                    out.push(format!("{rel} ({} bytes)", meta.len()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.dir, &self.dir, &mut out);
+        out.sort();
+        out
+    }
+
+    /// `args` as a dry run: it has to succeed and change nothing in the home.
+    fn dry_run_changes_nothing(&self, args: &[&str]) -> Output {
+        let before = self.snapshot();
+        let out = self.run_ok(args);
+        assert_eq!(
+            before,
+            self.snapshot(),
+            "{args:?} changed the home\n{}",
+            report(&out)
+        );
+        out
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Everything worth seeing when an assertion about a run fails.
+fn report(out: &Output) -> String {
+    format!(
+        "status: {}\n--- stdout:\n{}\n--- stderr:\n{}",
+        out.status,
+        stdout(out),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 #[test]
 fn test_help_flag() {
-    let output = oxiclean().arg("--help").output().unwrap();
+    let output = Home::new("help").run(&["--help"]);
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout(&output);
     assert!(stdout.contains("oxiclean"));
     assert!(stdout.contains("--cache"));
     assert!(stdout.contains("--all"));
@@ -18,56 +185,51 @@ fn test_help_flag() {
 
 #[test]
 fn test_version_flag() {
-    let output = oxiclean().arg("--version").output().unwrap();
+    let output = Home::new("version").run(&["--version"]);
     assert!(output.status.success());
 }
 
 #[test]
 fn test_no_args_fails() {
-    let output = oxiclean().output().unwrap();
+    let output = Home::new("no_args").run(&[]);
     assert!(!output.status.success());
 }
 
 #[test]
 fn test_dry_run_cache() {
-    let output = oxiclean().args(["--cache", "--dry-run"]).output().unwrap();
-    assert!(output.status.success());
+    let out = Home::lived_in("dry_cache").dry_run_changes_nothing(&["--cache", "--dry-run"]);
+    assert!(stdout(&out).contains("Would free"), "{}", report(&out));
 }
 
 #[test]
 fn test_dry_run_trash() {
-    let output = oxiclean().args(["--trash", "--dry-run"]).output().unwrap();
-    assert!(output.status.success());
+    let out = Home::lived_in("dry_trash").dry_run_changes_nothing(&["--trash", "--dry-run"]);
+    assert!(stdout(&out).contains("Would free"), "{}", report(&out));
 }
 
 #[test]
 fn test_dry_run_all() {
-    let output = oxiclean().args(["--all", "--dry-run"]).output().unwrap();
-    assert!(output.status.success());
+    Home::lived_in("dry_all").dry_run_changes_nothing(&["--all", "--dry-run"]);
 }
 
 #[test]
 fn test_dry_run_deep() {
-    let output = oxiclean()
-        .args(["--all", "--dry-run", "--deep"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
+    Home::lived_in("dry_deep").dry_run_changes_nothing(&["--all", "--dry-run", "--deep"]);
 }
 
 #[test]
 fn test_short_flags() {
-    let output = oxiclean().args(["-c", "-t", "-n"]).output().unwrap();
-    assert!(output.status.success());
+    Home::lived_in("short").dry_run_changes_nothing(&["-c", "-t", "-n"]);
 }
 
 #[test]
 fn test_multiple_flags() {
-    let output = oxiclean()
-        .args(["--cache", "--trash", "--journal", "--dry-run"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
+    Home::lived_in("multiple").dry_run_changes_nothing(&[
+        "--cache",
+        "--trash",
+        "--journal",
+        "--dry-run",
+    ]);
 }
 
 // ── v1.0.5: assert on actual output, not just exit code ──
@@ -76,9 +238,8 @@ fn test_multiple_flags() {
 fn test_dry_run_output_contains_marker() {
     // --dry-run must emit the [DRY RUN] marker so users know nothing changed.
     // Cache is user-level (no sudo), so this works in CI without root.
-    let output = oxiclean().args(["--cache", "--dry-run"]).output().unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = Home::lived_in("marker").run_ok(&["--cache", "--dry-run"]);
+    let stdout = stdout(&output);
     assert!(
         stdout.contains("[DRY RUN]") || stdout.contains("DRY RUN"),
         "dry-run output missing marker. stdout was:\n{}",
@@ -90,8 +251,8 @@ fn test_dry_run_output_contains_marker() {
 fn test_no_args_shows_hint() {
     // When invoked with no flags, oxiclean must hint at --all
     // so the user knows how to proceed.
-    let output = oxiclean().output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = Home::new("hint").run(&[]);
+    let stdout = stdout(&output);
     assert!(
         stdout.contains("--all"),
         "no-args output should hint at --all. stdout was:\n{}",
@@ -101,12 +262,8 @@ fn test_no_args_shows_hint() {
 
 #[test]
 fn test_generate_completion_bash() {
-    let output = oxiclean()
-        .args(["--generate-completion", "bash"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = Home::new("completion").run_ok(&["--generate-completion", "bash"]);
+    let stdout = stdout(&output);
     assert!(stdout.contains("oxiclean"));
     assert!(
         stdout.contains("complete -F") || stdout.contains("_oxiclean"),
@@ -117,12 +274,8 @@ fn test_generate_completion_bash() {
 
 #[test]
 fn test_quiet_hides_banner_and_info_lines() {
-    let output = oxiclean()
-        .args(["--quiet", "--cache", "--dry-run"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = Home::lived_in("quiet").run_ok(&["--quiet", "--cache", "--dry-run"]);
+    let stdout = stdout(&output);
     assert!(
         !stdout.contains("Fast Cross-Distribution Linux System Cleaner"),
         "quiet mode should hide banner subtitle. stdout was:\n{}",
@@ -141,12 +294,8 @@ fn test_quiet_hides_banner_and_info_lines() {
 fn test_json_output_is_valid_json() {
     // The core contract of --json: stdout is a single, parseable JSON object
     // and nothing else. Cache is user-level so this runs without root in CI.
-    let output = oxiclean()
-        .args(["--cache", "--json", "--dry-run"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = Home::lived_in("json").run_ok(&["--cache", "--json", "--dry-run"]);
+    let stdout = stdout(&output);
 
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
         panic!("--json output did not parse as JSON ({e}). stdout was:\n{stdout}")
@@ -176,11 +325,8 @@ fn test_json_output_is_valid_json() {
 #[test]
 fn test_json_output_has_no_banner_or_color() {
     // JSON mode must emit ONLY the object — no banner text, no ANSI escapes.
-    let output = oxiclean()
-        .args(["--cache", "--json", "--dry-run"])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = Home::lived_in("json_plain").run(&["--cache", "--json", "--dry-run"]);
+    let stdout = stdout(&output);
     assert!(
         !stdout.contains("Oxi"),
         "JSON mode must not print the banner. stdout was:\n{stdout}"
@@ -200,10 +346,7 @@ fn test_json_output_has_no_banner_or_color() {
 #[test]
 fn test_skip_without_all_errors() {
     // --skip only makes sense with --all; on its own it must fail loudly.
-    let output = oxiclean()
-        .args(["--cache", "--skip", "packages", "--dry-run"])
-        .output()
-        .unwrap();
+    let output = Home::new("skip_alone").run(&["--cache", "--skip", "packages", "--dry-run"]);
     assert!(
         !output.status.success(),
         "--skip without --all should be a non-zero exit"
@@ -212,71 +355,173 @@ fn test_skip_without_all_errors() {
 
 #[test]
 fn test_skip_unknown_name_errors() {
-    let output = oxiclean()
-        .args(["--all", "--skip", "notarealop", "--dry-run"])
-        .output()
-        .unwrap();
+    let output = Home::new("skip_unknown").run(&["--all", "--skip", "notarealop", "--dry-run"]);
     assert!(
         !output.status.success(),
         "an unknown --skip name should be a non-zero exit"
     );
 }
 
+// ── Runs that delete, in a home made for the test ──
+
 /// A real run in a made-up home: what is not a cache stays, what is one goes.
-///
-/// `HOME` points at a directory made for this test and `XDG_CACHE_HOME` is
-/// unset, so `--cache` works on `<home>/.cache` and on nothing else.
 #[test]
 fn test_cache_run_keeps_application_state_and_model_weights() {
-    use std::fs;
-    use std::path::Path;
-
-    let home =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("keep_state_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&home);
-    let cache = home.join(".cache");
-
+    let home = Home::new("keep_state");
     let kept = [
-        "huggingface/hub/model.bin",
-        "torch/hub/checkpoints/net.pth",
-        "whisper/small.pt",
-        "JetBrains/IntelliJIdea2026.1/LocalHistory/changes.storageData",
-        "Google/AndroidStudio2025.2/LocalHistory/changes.storageData",
-        "vim/swap/%home%u%notes.txt.swp",
+        ".cache/huggingface/hub/model.bin",
+        ".cache/torch/hub/checkpoints/net.pth",
+        ".cache/whisper/small.pt",
+        ".cache/JetBrains/IntelliJIdea2026.1/LocalHistory/changes.storageData",
+        ".cache/Google/AndroidStudio2025.2/LocalHistory/changes.storageData",
+        ".cache/vim/swap/%home%u%notes.txt.swp",
     ];
     let removed = [
-        "mozilla/firefox/cache2/entry",
-        "thumbnails/large/a.png",
-        "google-chrome/Default/Cache/data_0",
-        "vimb/webkit/cache",
+        ".cache/mozilla/firefox/cache2/entry",
+        ".cache/thumbnails/large/a.png",
+        ".cache/google-chrome/Default/Cache/data_0",
+        ".cache/vimb/webkit/cache",
     ];
-    for file in kept.iter().chain(removed.iter()) {
-        let path = cache.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, vec![0u8; 4096]).unwrap();
+    for rel in kept.iter().chain(removed.iter()) {
+        home.put(rel);
     }
 
-    let output = oxiclean()
-        .env("HOME", &home)
-        .env_remove("XDG_CACHE_HOME")
-        .args(["--cache", "--yes"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let out = home.run_ok(&["--cache", "--yes"]);
+
+    home.assert_kept(&kept, &out);
+    home.assert_removed(&removed, &out);
+}
+
+#[test]
+fn test_a_trash_run_empties_the_trash_and_nothing_else() {
+    let home = Home::lived_in("trash_run");
+    home.put(".local/share/applications/keep.desktop");
+
+    let out = home.run_ok(&["--trash", "--yes"]);
+
+    home.assert_removed(
+        &[
+            ".local/share/Trash/files/old.txt",
+            ".local/share/Trash/files/folder",
+            ".local/share/Trash/info/old.txt.trashinfo",
+            ".Trash/older.txt",
+        ],
+        &out,
     );
+    // The trash itself stays, ready for the next thing that is thrown away.
+    home.assert_kept(
+        &[
+            ".local/share/Trash/files",
+            ".local/share/Trash/info",
+            // Neither is the trash.
+            ".cache/mozilla/firefox/cache2/entry",
+            "Documents/thesis.txt",
+            ".local/share/applications/keep.desktop",
+        ],
+        &out,
+    );
+}
 
-    for file in kept {
-        assert!(cache.join(file).exists(), "{file} must survive --cache");
-    }
-    for file in removed {
-        assert!(
-            !cache.join(file).exists(),
-            "{file} is a cache and should have been removed"
-        );
+#[test]
+fn test_links_in_the_trash_are_removed_and_not_followed() {
+    let home = Home::lived_in("trash_links");
+    // One at the top of each place that is emptied, and one a level down.
+    home.link(".local/share/Trash/files/to-documents", "Documents");
+    home.link(".local/share/Trash/files/folder/deeper", "Documents");
+    home.link(".local/share/Trash/info/to-documents", "Documents");
+    home.link(".Trash/to-documents", "Documents");
+
+    let out = home.run_ok(&["--trash", "--yes"]);
+
+    home.assert_removed(
+        &[
+            ".local/share/Trash/files/to-documents",
+            ".local/share/Trash/files/folder",
+            ".local/share/Trash/info/to-documents",
+            ".Trash/to-documents",
+        ],
+        &out,
+    );
+    home.assert_kept(&["Documents/thesis.txt"], &out);
+}
+
+#[test]
+fn test_links_in_the_cache_are_removed_and_not_followed() {
+    let home = Home::lived_in("cache_links");
+    home.link(".cache/to-documents", "Documents");
+    home.link(".cache/some-app/to-documents", "Documents");
+    home.put(".cache/some-app/data");
+
+    let out = home.run_ok(&["--cache", "--yes"]);
+
+    home.assert_removed(&[".cache/to-documents", ".cache/some-app"], &out);
+    home.assert_kept(&["Documents/thesis.txt"], &out);
+}
+
+#[test]
+fn test_a_dev_run_removes_what_is_safe_and_keeps_the_rest() {
+    let home = Home::new("dev_run");
+    // Caches that come back without a download.
+    let safe = [
+        ".npm/_cacache/content-v2/sha512/ab/cd",
+        ".cache/yarn/v6/npm-left-pad",
+        ".yarn/berry/cache/left-pad.zip",
+        ".bun/install/cache/left-pad",
+        ".cache/pipenv/http/a",
+        ".cache/pypoetry/cache/artifacts/a",
+        ".cache/pip/http/a",
+        ".cache/uv/archive-v0/a",
+        ".cache/deno/deps/a",
+        ".cargo/registry/src/index.crates.io-1/foo-1.0/lib.rs",
+        ".cargo/git/checkouts/repo-1/abc1234/lib.rs",
+        ".gradle/caches/modules-2/files-2.1/a.jar",
+    ];
+    // Caches that have to be downloaded again: only with --deep.
+    let redownload = [
+        ".cargo/registry/cache/index.crates.io-1/foo-1.0.crate",
+        ".cargo/git/db/repo-1/HEAD",
+    ];
+    // What is not a cache at all, with or without --deep.
+    let never = [
+        ".cargo/bin/cargo-watch",
+        ".cache/pypoetry/virtualenvs/env-py3.12/bin/python",
+        ".gradle/wrapper/dists/gradle-8.5-bin/abc/bin/gradle",
+    ];
+    for rel in safe.iter().chain(redownload.iter()).chain(never.iter()) {
+        home.put(rel);
     }
 
-    let _ = fs::remove_dir_all(&home);
+    let out = home.run_ok(&["--dev", "--yes"]);
+    home.assert_removed(&safe, &out);
+    home.assert_kept(&redownload, &out);
+    home.assert_kept(&never, &out);
+
+    let out = home.run_ok(&["--dev", "--yes", "--deep"]);
+    home.assert_removed(&redownload, &out);
+    home.assert_kept(&never, &out);
+}
+
+#[test]
+fn test_a_json_run_reports_what_it_removed() {
+    let home = Home::lived_in("json_run");
+
+    let out = home.run_ok(&["--cache", "--trash", "--json", "--yes"]);
+
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(doc["status"], "ok", "{}", report(&out));
+    assert_eq!(doc["dry_run"], false, "{}", report(&out));
+    let cache = doc["operations"]["cache"].as_u64().unwrap();
+    let trash = doc["operations"]["trash"].as_u64().unwrap();
+    assert!(cache > 0 && trash > 0, "{}", report(&out));
+    assert_eq!(doc["total_freed_bytes"], cache + trash, "{}", report(&out));
+    home.assert_removed(
+        &[
+            ".cache/thumbnails",
+            ".local/share/Trash/files/old.txt",
+            ".Trash/older.txt",
+        ],
+        &out,
+    );
+    home.assert_kept(&["Documents/thesis.txt"], &out);
 }
