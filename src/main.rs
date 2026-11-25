@@ -3,6 +3,8 @@ mod detect;
 mod dev;
 mod mounts;
 mod roots;
+#[cfg(test)]
+mod testdir;
 mod update;
 mod utils;
 

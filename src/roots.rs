@@ -342,16 +342,8 @@ fn not_plainly_the_users(ctx: &Context, md: &fs::Metadata) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
     use std::os::unix::fs::{symlink, PermissionsExt};
-
-    /// A fresh directory, resolved so comparisons survive a symlinked temp dir.
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("oxiclean_roots_{}_{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::canonicalize(dir).unwrap()
-    }
 
     fn mkdir(path: impl AsRef<Path>) -> PathBuf {
         fs::create_dir_all(path.as_ref()).unwrap();
@@ -430,7 +422,7 @@ mod tests {
 
     #[test]
     fn a_relative_path_is_never_a_root() {
-        let d = scratch("relative");
+        let d = TestDir::new("relative");
         let c = context(Some(&d), Some(owner_of(&d)));
         for source in ALL {
             for path in ["cache", "./cache", "..", ""] {
@@ -444,7 +436,7 @@ mod tests {
 
     #[test]
     fn nothing_there_is_missing_not_unsafe() {
-        let d = scratch("missing");
+        let d = TestDir::new("missing");
         let c = context(Some(&d), Some(owner_of(&d)));
         for source in ALL {
             assert_eq!(check(&c, &d.join("nope"), source), Err(Reject::Missing));
@@ -453,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_file_is_not_a_root() {
-        let d = scratch("file");
+        let d = TestDir::new("file");
         let c = context(None, Some(owner_of(&d)));
         let file = d.join("plain");
         fs::write(&file, "x").unwrap();
@@ -466,12 +458,12 @@ mod tests {
 
     #[test]
     fn the_home_directory_and_its_parents_are_off_limits() {
-        let d = scratch("home");
+        let d = TestDir::new("home");
         let home = mkdir(d.join("a/b/home"));
         let c = context(Some(&home), Some(owner_of(&d)));
         for source in ALL {
             assert!(why(check(&c, &home, source)).contains("it is your home directory"));
-            for parent in [home.parent().unwrap(), d.as_path()] {
+            for parent in [home.parent().unwrap(), &*d] {
                 assert!(
                     why(check(&c, parent, source)).contains("contains your home directory"),
                     "{parent:?} via {source:?}"
@@ -482,7 +474,7 @@ mod tests {
 
     #[test]
     fn a_directory_below_home_is_fine() {
-        let d = scratch("below");
+        let d = TestDir::new("below");
         let home = mkdir(d.join("home"));
         let cache = mkdir(home.join(".cache"));
         let c = context(Some(&home), Some(owner_of(&d)));
@@ -493,7 +485,7 @@ mod tests {
 
     #[test]
     fn named_system_directories_and_their_parents_are_off_limits() {
-        let d = scratch("sysdirs");
+        let d = TestDir::new("sysdirs");
         let srv = mkdir(d.join("srv"));
         let mut c = context(None, Some(owner_of(&d)));
         c.system_dirs = vec![srv.clone()];
@@ -510,7 +502,7 @@ mod tests {
 
     #[test]
     fn settings_data_keys_and_personal_folders_are_off_limits() {
-        let d = scratch("reserved");
+        let d = TestDir::new("reserved");
         let home = mkdir(d.join("home"));
         let c = context(Some(&home), Some(owner_of(&d)));
         for (relative, what) in RESERVED_UNDER_HOME {
@@ -527,7 +519,7 @@ mod tests {
 
     #[test]
     fn the_locations_the_environment_names_are_off_limits() {
-        let d = scratch("named");
+        let d = TestDir::new("named");
         let state = mkdir(d.join("xdg-state"));
         let runtime = mkdir(d.join("run-user"));
         let other = mkdir(d.join("other"));
@@ -548,7 +540,7 @@ mod tests {
 
     #[test]
     fn a_symlink_cannot_launder_a_forbidden_target() {
-        let d = scratch("links");
+        let d = TestDir::new("links");
         let home = mkdir(d.join("home"));
         mkdir(home.join("Documents"));
         symlink(&home, home.join("alias")).unwrap();
@@ -565,7 +557,7 @@ mod tests {
     #[test]
     fn a_dotfile_symlinked_settings_directory_is_still_settings() {
         // `~/.config -> ~/dotfiles/config` is how dotfile managers lay it out.
-        let d = scratch("dotfiles");
+        let d = TestDir::new("dotfiles");
         let home = mkdir(d.join("home"));
         let real = mkdir(home.join("dotfiles/config"));
         symlink(&real, home.join(".config")).unwrap();
@@ -577,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_answer_is_the_resolved_path() {
-        let d = scratch("resolved");
+        let d = TestDir::new("resolved");
         let home = mkdir(d.join("home"));
         let target = mkdir(d.join("elsewhere/cache"));
         symlink(&target, home.join(".cache")).unwrap();
@@ -591,7 +583,7 @@ mod tests {
 
     #[test]
     fn nothing_inside_a_system_tree_is_a_root() {
-        let d = scratch("trees");
+        let d = TestDir::new("trees");
         let usr = mkdir(d.join("usr"));
         let share = mkdir(usr.join("share"));
         let mut c = context(None, Some(owner_of(&d)));
@@ -609,7 +601,7 @@ mod tests {
     #[test]
     fn a_home_directory_in_a_system_tree_exempts_what_is_under_it() {
         // Service accounts live in places like /var/lib/jenkins.
-        let d = scratch("service");
+        let d = TestDir::new("service");
         let usr = mkdir(d.join("usr"));
         let home = mkdir(usr.join("svc"));
         let cache = mkdir(home.join(".cache"));
@@ -625,7 +617,7 @@ mod tests {
     #[test]
     fn a_home_directory_of_slash_exempts_nothing() {
         // Everything is "under" /, so the exemption would swallow the rule.
-        let d = scratch("slashhome");
+        let d = TestDir::new("slashhome");
         let usr = mkdir(d.join("usr"));
         let share = mkdir(usr.join("share"));
         let mut c = context(Some(Path::new("/")), Some(owner_of(&d)));
@@ -639,7 +631,7 @@ mod tests {
 
     #[test]
     fn another_accounts_directory_is_refused_for_env_roots_only() {
-        let d = scratch("owner");
+        let d = TestDir::new("owner");
         let dir = mkdir(d.join("cache"));
         let me = owner_of(&d);
         let stranger = Ids {
@@ -655,7 +647,7 @@ mod tests {
     fn root_does_not_stand_in_for_the_owner_of_home() {
         // `sudo -E`: root, with the HOME of whoever ran sudo. What the
         // environment names in their home is theirs, not root's to empty.
-        let d = scratch("sudo");
+        let d = TestDir::new("sudo");
         let home = mkdir(d.join("home"));
         let dir = mkdir(d.join("cache"));
         let me = owner_of(&d);
@@ -669,7 +661,7 @@ mod tests {
 
     #[test]
     fn a_world_writable_env_root_is_refused() {
-        let d = scratch("world");
+        let d = TestDir::new("world");
         let dir = mkdir(d.join("cache"));
         let c = context(None, Some(owner_of(&d)));
         for mode in [0o777, 0o757, 0o703] {
@@ -688,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_group_writable_env_root_needs_the_users_own_group() {
-        let d = scratch("group");
+        let d = TestDir::new("group");
         let dir = mkdir(d.join("cache"));
         let me = owner_of(&d);
         chmod(&dir, 0o775);
@@ -712,7 +704,7 @@ mod tests {
 
     #[test]
     fn without_knowing_who_we_are_env_roots_fail_closed() {
-        let d = scratch("noids");
+        let d = TestDir::new("noids");
         let dir = mkdir(d.join("cache"));
         let c = context(None, None);
         assert!(why(check(&c, &dir, Source::Env)).contains("could not be determined"));
@@ -724,7 +716,7 @@ mod tests {
     #[test]
     fn a_system_cache_is_not_asked_whose_it_is() {
         // Gentoo's distfiles belong to root and the portage group.
-        let d = scratch("system-owner");
+        let d = TestDir::new("system-owner");
         let dir = mkdir(d.join("distfiles"));
         let me = owner_of(&d);
         let stranger = Ids {
@@ -744,7 +736,7 @@ mod tests {
     #[test]
     fn where_a_systems_caches_live_inside_a_system_tree_is_fine_for_a_system_root() {
         // /usr/portage/distfiles, inside /usr.
-        let d = scratch("cache-places");
+        let d = TestDir::new("cache-places");
         let usr = mkdir(d.join("usr"));
         let portage = mkdir(usr.join("portage"));
         let distfiles = mkdir(portage.join("distfiles"));
@@ -766,7 +758,7 @@ mod tests {
 
     #[test]
     fn a_link_into_a_systems_caches_is_judged_by_where_it_leads() {
-        let d = scratch("cache-places-link");
+        let d = TestDir::new("cache-places-link");
         let usr = mkdir(d.join("usr"));
         let portage = mkdir(usr.join("portage"));
         let distfiles = mkdir(portage.join("distfiles"));
@@ -905,7 +897,7 @@ mod tests {
 
     #[test]
     fn symlinked_system_paths_are_listed_under_both_names() {
-        let d = scratch("realpaths");
+        let d = TestDir::new("realpaths");
         let real = mkdir(d.join("var-home"));
         let link = d.join("home");
         symlink(&real, &link).unwrap();

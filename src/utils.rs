@@ -1990,6 +1990,7 @@ pub fn plain(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
     use std::fs;
     use std::path::PathBuf;
 
@@ -2015,9 +2016,7 @@ mod tests {
         // because we handed the bare name to `doas`, which searches the caller's
         // $PATH. An executable outside TRUSTED_BIN_DIRS must never resolve, even
         // when $PATH points straight at it.
-        let dir = std::env::temp_dir().join(format!("oxi_pathtest_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("pathtest");
         let evil = dir.join("oxiclean-fake-pkgmanager");
         fs::write(&evil, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -2034,8 +2033,6 @@ mod tests {
             None,
             "an executable outside TRUSTED_BIN_DIRS must never resolve"
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2106,7 +2103,7 @@ mod tests {
 
     #[test]
     fn test_a_directory_is_judged_by_what_it_is_now() {
-        let base = scratch("root-controlled");
+        let base = TestDir::new("root-controlled");
         fs::write(base.join("file"), b"x").unwrap();
         std::os::unix::fs::symlink("/usr/bin", base.join("link-to-usr-bin")).unwrap();
         std::os::unix::fs::symlink(&base, base.join("link-to-mine")).unwrap();
@@ -2127,7 +2124,6 @@ mod tests {
             assert!(!is_root_controlled(&base));
             assert!(!is_root_controlled(&base.join("link-to-mine")));
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -2171,7 +2167,7 @@ mod tests {
 
     #[test]
     fn test_the_first_directory_that_has_the_command_wins() {
-        let base = scratch("resolve-in");
+        let base = TestDir::new("resolve-in");
         let (a, b) = (base.join("a"), base.join("b"));
         for d in [&a, &b] {
             fs::create_dir_all(d).unwrap();
@@ -2188,7 +2184,6 @@ mod tests {
         );
         assert_eq!(resolve_in(&[sa, sb], "nothing"), None);
         assert_eq!(resolve_in(&[], "tool"), None);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -2362,7 +2357,7 @@ mod tests {
 
     #[test]
     fn test_a_home_directory_is_looked_at_as_the_steps_will_reach_it() {
-        let dir = real_scratch("look_at_home");
+        let dir = TestDir::new("look_at_home");
         let md = fs::metadata(&dir).unwrap();
         let at = |p: &Path| look_at_home(p.to_str().unwrap());
         assert_eq!(at(&dir).unwrap(), (true, md.uid(), md.mode()));
@@ -2378,7 +2373,6 @@ mod tests {
         // And what is not there says so, which is what makes it nothing to clean.
         let gone = dir.join("gone");
         assert_eq!(at(&gone).unwrap_err().kind(), io::ErrorKind::NotFound);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2474,15 +2468,13 @@ mod tests {
 
     #[test]
     fn test_dir_size_nonexistent() {
-        let path = PathBuf::from("/tmp/oxiclean_test_nonexistent");
-        assert_eq!(dir_size(&path), 0);
+        let tmp = TestDir::new("size_absent");
+        assert_eq!(dir_size(&tmp.join("not_there")), 0);
     }
 
     #[test]
     fn test_dir_size_and_rm() {
-        let test_dir = PathBuf::from("/tmp/oxiclean_test_size");
-        let _ = fs::remove_dir_all(&test_dir);
-        fs::create_dir_all(&test_dir).unwrap();
+        let test_dir = TestDir::new("size_and_rm");
         fs::write(test_dir.join("a.txt"), "hello").unwrap();
         fs::write(test_dir.join("b.txt"), "world!!!").unwrap();
         let sub = test_dir.join("subdir");
@@ -2496,7 +2488,6 @@ mod tests {
         assert!(freed > 0);
         assert!(test_dir.exists());
         assert_eq!(dir_size(&test_dir), 0);
-        let _ = fs::remove_dir_all(&test_dir);
     }
 
     /// `len` bytes that no filesystem can compress or share, so that a size
@@ -2526,7 +2517,7 @@ mod tests {
         // wrong would count a symlink target's bytes (inflating the freed
         // figure) or, worse, descend out of the tree being cleaned.
         use std::os::unix::fs::symlink;
-        let base = scratch("lnk");
+        let base = TestDir::new("lnk");
 
         let outside = base.join("outside");
         let tree = base.join("tree");
@@ -2566,15 +2557,13 @@ mod tests {
             (real..real + 3 * 4096 + 1).contains(&freed),
             "freed should be about {real}, got {freed}"
         );
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_dir_size_on_a_symlink_is_zero() {
         // A symlink handed in directly must report 0, not the target's size.
         use std::os::unix::fs::symlink;
-        let base = scratch("lnktop");
+        let base = TestDir::new("lnktop");
         fs::write(base.join("target.bin"), noise(50_000)).unwrap();
         let link = base.join("thelink");
         symlink(base.join("target.bin"), &link).unwrap();
@@ -2583,13 +2572,11 @@ mod tests {
         let target = dir_size(&base.join("target.bin"));
         assert_eq!(target, on_disk(&base.join("target.bin")));
         assert!(target >= 50_000, "{target}");
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_a_file_counts_what_it_occupies_on_disk() {
-        let base = scratch("on-disk");
+        let base = TestDir::new("on-disk");
         // A small file takes a block, not its length.
         fs::write(base.join("small"), b"x").unwrap();
         let small = dir_size(&base.join("small"));
@@ -2623,23 +2610,21 @@ mod tests {
         fs::create_dir(base.join("tree")).unwrap();
         fs::rename(&sparse, base.join("tree/sparse")).unwrap();
         assert_eq!(dir_size(&base.join("tree")), used);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_empty_directories_are_not_something_to_clean() {
         // "Nothing to clean" is a size of 0; the blocks a directory itself
         // occupies must not turn an empty skeleton into one.
-        let base = scratch("skeleton");
+        let base = TestDir::new("skeleton");
         fs::create_dir_all(base.join("a/b/c")).unwrap();
         fs::create_dir_all(base.join("d")).unwrap();
         assert_eq!(dir_size(&base), 0);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_file_with_two_names_counts_once_and_only_when_both_are_going() {
-        let base = scratch("links");
+        let base = TestDir::new("links");
         let tree = base.join("tree");
         let outside = base.join("outside");
         fs::create_dir_all(tree.join("sub")).unwrap();
@@ -2667,12 +2652,11 @@ mod tests {
         // And the file without other names is counted in full beside them.
         fs::write(tree.join("z"), noise(32 << 10)).unwrap();
         assert_eq!(dir_size(&tree), a + on_disk(&tree.join("z")));
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_emptying_a_directory_frees_nothing_for_a_file_that_stays() {
-        let base = scratch("links-rm");
+        let base = TestDir::new("links-rm");
         let tree = base.join("tree");
         let outside = base.join("outside");
         fs::create_dir_all(&tree).unwrap();
@@ -2692,12 +2676,11 @@ mod tests {
         // Under that name alone it is now the file's to free.
         let md = fs::symlink_metadata(outside.join("shared")).unwrap();
         assert_eq!(footprint_of(&md), on_disk(&outside.join("shared")));
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_what_one_entry_frees_is_its_blocks_unless_it_has_another_name() {
-        let base = scratch("footprint");
+        let base = TestDir::new("footprint");
         fs::write(base.join("one"), noise(64 << 10)).unwrap();
         let alone = footprint_of(&fs::symlink_metadata(base.join("one")).unwrap());
         assert_eq!(alone, on_disk(&base.join("one")));
@@ -2708,16 +2691,12 @@ mod tests {
             let md = fs::symlink_metadata(base.join(name)).unwrap();
             assert_eq!(footprint_of(&md), 0, "{name} has another name");
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_rm_contents_empty() {
-        let test_dir = PathBuf::from("/tmp/oxiclean_test_empty");
-        let _ = fs::remove_dir_all(&test_dir);
-        fs::create_dir_all(&test_dir).unwrap();
+        let test_dir = TestDir::new("rm_empty");
         assert_eq!(rm_contents(&test_dir), 0);
-        let _ = fs::remove_dir_all(&test_dir);
     }
 
     // ── Privilege escalation ──
@@ -2835,7 +2814,7 @@ mod tests {
 
     #[test]
     fn test_elevate_with_input_hands_over_every_byte() {
-        let dir = scratch("input_all");
+        let dir = TestDir::new("input_all");
         let out = dir.join("out");
         // Many times a pipe buffer: the writer has to keep going while the
         // command reads.
@@ -2845,12 +2824,11 @@ mod tests {
         // An empty input is a valid input.
         assert!(root_sh_with_input("cat > \"$0\"", &out, b""));
         assert_eq!(fs::read(&out).unwrap(), b"");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_elevate_with_input_reports_a_command_that_fails() {
-        let dir = scratch("input_fails");
+        let dir = TestDir::new("input_fails");
         let out = dir.join("out");
         assert!(!root_sh_with_input(
             "cat > \"$0\"; exit 1",
@@ -2859,7 +2837,6 @@ mod tests {
         ));
         // It did receive the input; the failure is its own.
         assert_eq!(fs::read(&out).unwrap(), b"payload");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2867,17 +2844,16 @@ mod tests {
         // Exits 0 without reading a byte of 4 MiB. Whatever it did with what it
         // never saw is not something to vouch for, and the writer must not hang
         // on a pipe nobody reads.
-        let dir = scratch("input_early");
+        let dir = TestDir::new("input_early");
         let out = dir.join("out");
         let started = std::time::Instant::now();
         assert!(!root_sh_with_input("exit 0", &out, &patterned(4 << 20)));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_elevate_with_input_runs_nothing_it_may_not() {
-        let dir = scratch("input_refused");
+        let dir = TestDir::new("input_refused");
         let marker = dir.join("ran");
         let marker = marker.to_str().unwrap();
         let script = "touch \"$0\"";
@@ -2902,12 +2878,11 @@ mod tests {
             b"x"
         ));
         assert!(!Path::new(marker).exists(), "something ran");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_elevate_with_input_gives_the_child_the_trusted_path() {
-        let dir = scratch("input_path");
+        let dir = TestDir::new("input_path");
         let out = dir.join("out");
         assert!(root_sh_with_input(
             "printf %s \"$PATH\" > \"$0\"",
@@ -2915,7 +2890,6 @@ mod tests {
             b""
         ));
         assert_eq!(fs::read_to_string(&out).unwrap(), trusted_path());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // ── A question put to a command: its status is part of the answer ──
@@ -2941,7 +2915,7 @@ mod tests {
 
     #[test]
     fn test_elevate_capture_runs_nothing_it_may_not() {
-        let dir = scratch("capture_refused");
+        let dir = TestDir::new("capture_refused");
         let marker = dir.join("ran");
         let marker = marker.to_str().unwrap();
         let script = "touch \"$0\"";
@@ -2953,7 +2927,6 @@ mod tests {
         );
         assert!(elevate_capture(Privilege::Root, "./sh", &["-c", script, marker]).is_none());
         assert!(!Path::new(marker).exists(), "something ran");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2985,14 +2958,6 @@ mod tests {
     // every other test thread that forks ("Text file busy"), and a test that
     // flakes one run in fifteen is worse than no test.
 
-    /// A fresh, empty directory unique to this test (and to this process).
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("oxi_{name}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     /// `remove_entry` with nothing mounted anywhere, answering as it did before
     /// mounts were looked at: whether the entry was removed.
     fn remove_plain(path: &Path, is_real_dir: bool) -> io::Result<bool> {
@@ -3019,7 +2984,7 @@ mod tests {
         // The 1.8.0 regression in two lines: a tool installed under the user's
         // home is invisible to the trusted resolver by design, yet `--dev` has
         // to be able to reach it.
-        let dir = scratch("which_user_tool");
+        let dir = TestDir::new("which_user_tool");
         let tool = sh_as(&dir, "oxiclean-user-tool");
 
         assert_eq!(resolve_trusted("oxiclean-user-tool"), None);
@@ -3027,7 +2992,6 @@ mod tests {
             which_path_in("oxiclean-user-tool", dir.as_os_str()),
             Some(tool)
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3035,7 +2999,7 @@ mod tests {
         // Only something we could actually start counts, and the first runnable
         // match wins: `a` holds a data file of that name, `b` a directory, `c`
         // the real tool.
-        let root = scratch("which_skips");
+        let root = TestDir::new("which_skips");
         let (a, b, c) = (root.join("a"), root.join("b"), root.join("c"));
         for dir in [&a, &b, &c] {
             fs::create_dir_all(dir).unwrap();
@@ -3048,7 +3012,6 @@ mod tests {
         assert_eq!(which_path_in("tool", &all), Some(c.join("tool")));
         let without_the_tool = env::join_paths([&a, &b]).unwrap();
         assert_eq!(which_path_in("tool", &without_the_tool), None);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3057,7 +3020,7 @@ mod tests {
         // relative one is whatever the cwd makes it. Starting a tool found that
         // way runs a file the caller never chose (CWE-426, the same hole
         // TRUSTED_BIN_DIRS closes for privileged commands), so neither counts.
-        let dir = scratch("which_relative");
+        let dir = TestDir::new("which_relative");
         sh_as(&dir, "oxiclean-rel-tool");
 
         // The very same directory, spelled relative to wherever the tests run.
@@ -3071,12 +3034,11 @@ mod tests {
         assert_eq!(which_path_in("oxiclean-rel-tool", &paths), None);
         // The absolute spelling of that same directory is found.
         assert!(which_path_in("oxiclean-rel-tool", dir.as_os_str()).is_some());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_which_path_with_a_slash_accepts_only_absolute_executables() {
-        let dir = scratch("which_slash");
+        let dir = TestDir::new("which_slash");
         let tool = sh_as(&dir, "tool");
         let data = dir.join("data");
         fs::write(&data, "x").unwrap();
@@ -3104,14 +3066,13 @@ mod tests {
         assert_eq!(which_path_in("sub/tool", dir.as_os_str()), None);
         // Degenerate names never match.
         assert_eq!(which_path_in("", dir.as_os_str()), None);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_run_user_starts_the_tool_which_found() {
         // `run_user_in` searches only the directory it is given, so the marker
         // can only appear if the `sh` in `dir` was the one started.
-        let dir = scratch("run_user_ok");
+        let dir = TestDir::new("run_user_ok");
         sh_as(&dir, "sh");
         let marker = dir.join("ran");
 
@@ -3121,7 +3082,6 @@ mod tests {
             &["-c", ": > \"$1\"", "sh", marker.to_str().unwrap()]
         ));
         assert!(marker.exists(), "the tool was found but never ran");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3129,7 +3089,7 @@ mod tests {
         // The user tier hands the child the environment it was started with: a
         // version manager's shim or a wrapper script finds the interpreter it
         // needs through that very `$PATH`.
-        let dir = scratch("run_user_path");
+        let dir = TestDir::new("run_user_path");
         sh_as(&dir, "sh");
         let seen = dir.join("seen");
 
@@ -3147,26 +3107,24 @@ mod tests {
             fs::read_to_string(&seen).unwrap(),
             env::var("PATH").unwrap()
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_run_user_reports_failure_honestly() {
-        let dir = scratch("run_user_fail");
+        let dir = TestDir::new("run_user_fail");
         sh_as(&dir, "sh");
 
         assert!(!run_user_in(dir.as_os_str(), "sh", &["-c", "exit 3"]));
         // Not found at all is `false` too: no panic, and no second attempt
         // through some other, wider lookup.
         assert!(!run_user_in(dir.as_os_str(), "oxiclean-no-such-tool", &[]));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_capture_hands_the_child_the_callers_path() {
         // User tier: found through the search path it is given, run with the
         // caller's own environment untouched.
-        let dir = scratch("capture_user");
+        let dir = TestDir::new("capture_user");
         sh_as(&dir, "sh");
 
         let seen = capture_in(dir.as_os_str(), "sh", &["-c", "printf %s \"$PATH\""]);
@@ -3176,7 +3134,6 @@ mod tests {
             capture_in(dir.as_os_str(), "oxiclean-no-such-tool", &[]),
             None
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3195,12 +3152,12 @@ mod tests {
         // name is looked up in *that* value, not in ours. `harden_env` therefore
         // narrows the lookup as well as the environment, which is exactly what the
         // system tier wants and exactly what the user tier must avoid.
-        let dir = scratch("child_path_lookup");
+        let dir = TestDir::new("child_path_lookup");
         sh_as(&dir, "sh");
 
         let through_the_childs_path = Command::new("sh")
             .args(["-c", "exit 0"])
-            .env("PATH", &dir)
+            .env("PATH", dir.as_os_str())
             .status();
         assert!(
             through_the_childs_path
@@ -3214,7 +3171,6 @@ mod tests {
             .env("PATH", "/nonexistent")
             .status();
         assert!(nowhere.is_err(), "...and only through the child's PATH");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // ── Per-tool environment ──
@@ -3267,7 +3223,7 @@ mod tests {
         // Through a real child, so the whole chain from lookup to environment
         // is covered. The host may have chosen already (a .NET developer often
         // has), and then its choice is what the child must see.
-        let dir = scratch("tool_env");
+        let dir = TestDir::new("tool_env");
         sh_as(&dir, "dotnet");
         sh_as(&dir, "uv");
         let show = ["-c", "printf %s \"$DOTNET_GENERATE_ASPNET_CERTIFICATE\""];
@@ -3277,12 +3233,11 @@ mod tests {
         assert_eq!(dotnet, host.clone().unwrap_or_else(|_| "false".into()));
         let uv = capture_in(dir.as_os_str(), "uv", &show).unwrap();
         assert_eq!(uv, host.unwrap_or_default());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_run_user_quiet_reports_the_tools_status() {
-        let dir = scratch("quiet_status");
+        let dir = TestDir::new("quiet_status");
         sh_as(&dir, "sh");
 
         assert!(run_user_quiet_in(dir.as_os_str(), "sh", &["-c", "exit 0"]));
@@ -3292,7 +3247,6 @@ mod tests {
             "oxiclean-no-such-tool",
             &[]
         ));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3355,7 +3309,7 @@ mod tests {
             );
             return;
         }
-        let dir = scratch("quiet_chatter");
+        let dir = TestDir::new("quiet_chatter");
         sh_as(&dir, "sh");
         let noisy = "echo TOOL-CHATTER; echo TOOL-CHATTER >&2";
         assert!(run_user_quiet_in(dir.as_os_str(), "sh", &["-c", noisy]));
@@ -3378,7 +3332,7 @@ mod tests {
             return;
         }
         set_json(true);
-        let dir = scratch("json_chatter");
+        let dir = TestDir::new("json_chatter");
         sh_as(&dir, "sh");
         // Both tiers, visible runs: the tool inherits stdout unless we stop it.
         assert!(run_user_in(
@@ -3652,7 +3606,7 @@ mod tests {
 
     #[test]
     fn test_a_quiet_command_with_input_gets_every_byte() {
-        let dir = scratch("quiet_input_all");
+        let dir = TestDir::new("quiet_input_all");
         let out = dir.join("out");
         // Many times a pipe buffer: the writer has to keep going while the
         // command reads.
@@ -3661,7 +3615,6 @@ mod tests {
         assert_eq!(fs::read(&out).unwrap(), input);
         assert!(root_quiet_sh_with_input("cat > \"$0\"", &out, b""));
         assert_eq!(fs::read(&out).unwrap(), b"");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -3669,7 +3622,7 @@ mod tests {
         // Hundreds of KB on stdout and on stderr, several pipe buffers each,
         // before the first byte of input is read. A writer that did not run
         // alongside the reader would wait for a command that is waiting for it.
-        let dir = scratch("quiet_input_noisy");
+        let dir = TestDir::new("quiet_input_noisy");
         let out = dir.join("out");
         let input = patterned(1 << 20);
         let script = "yes out | head -c 300000; yes err | head -c 300000 >&2; cat > \"$0\"";
@@ -3677,12 +3630,11 @@ mod tests {
         assert!(root_quiet_sh_with_input(script, &out, &input));
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         assert_eq!(fs::read(&out).unwrap(), input);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_a_quiet_command_with_input_reports_its_own_failure() {
-        let dir = scratch("quiet_input_fails");
+        let dir = TestDir::new("quiet_input_fails");
         let out = dir.join("out");
         assert!(!root_quiet_sh_with_input(
             "cat > \"$0\"; exit 1",
@@ -3691,7 +3643,6 @@ mod tests {
         ));
         // It did receive the input; the failure is its own.
         assert_eq!(fs::read(&out).unwrap(), b"payload");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -3699,7 +3650,7 @@ mod tests {
         // Exits 0 without reading a byte of 4 MiB: what it did with what it
         // never saw is not something to vouch for, and the writer must not hang
         // on a pipe nobody reads.
-        let dir = scratch("quiet_input_early");
+        let dir = TestDir::new("quiet_input_early");
         let out = dir.join("out");
         let started = std::time::Instant::now();
         assert!(!root_quiet_sh_with_input(
@@ -3708,24 +3659,22 @@ mod tests {
             &patterned(4 << 20)
         ));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_each_answer_reaches_its_own_prompt() {
         // The shape of `pacman -Scc`: one question for the cache and one for
         // the sync databases, answered in that order.
-        let dir = scratch("quiet_input_prompts");
+        let dir = TestDir::new("quiet_input_prompts");
         let out = dir.join("out");
         let script = "read first; read second; printf '%s,%s' \"$first\" \"$second\" > \"$0\"";
         assert!(root_quiet_sh_with_input(script, &out, b"y\nn\n"));
         assert_eq!(fs::read_to_string(&out).unwrap(), "y,n");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_a_quiet_command_with_input_runs_nothing_it_may_not() {
-        let dir = scratch("quiet_input_refused");
+        let dir = TestDir::new("quiet_input_refused");
         let marker = dir.join("ran");
         let marker = marker.to_str().unwrap();
         let script = "touch \"$0\"";
@@ -3748,7 +3697,6 @@ mod tests {
             b"x"
         ));
         assert!(!Path::new(marker).exists(), "something ran");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -3786,7 +3734,7 @@ mod tests {
 
     #[test]
     fn test_capture_checked_tells_a_failure_from_an_answer() {
-        let dir = scratch("capture_checked");
+        let dir = TestDir::new("capture_checked");
         sh_as(&dir, "sh");
         let paths = dir.as_os_str();
 
@@ -3808,7 +3756,6 @@ mod tests {
             capture_checked_in(paths, "oxiclean-no-such-tool", &[]),
             None
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4005,7 +3952,7 @@ mod tests {
 
     #[test]
     fn test_a_tree_of_read_only_directories_is_removed() {
-        let base = scratch("ro_tree");
+        let base = TestDir::new("ro_tree");
         let tree = base.join("tree");
         read_only_tree(&tree);
         if !is_root() {
@@ -4017,12 +3964,11 @@ mod tests {
         let removed = remove_plain(&tree, true);
         assert!(matches!(removed, Ok(true)), "{removed:?}");
         assert!(!tree.exists());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_only_the_very_directory_that_was_looked_at_is_changed() {
-        let base = scratch("same-directory");
+        let base = TestDir::new("same-directory");
         let one = base.join("one");
         let two = base.join("two");
         fs::create_dir_all(&one).unwrap();
@@ -4048,12 +3994,11 @@ mod tests {
                 assert!(!is_same_directory(&a, &b));
             }
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_nothing_is_changed_when_the_path_no_longer_leads_to_what_was_seen() {
-        let base = scratch("swapped");
+        let base = TestDir::new("swapped");
         let make = |name: &str| {
             let dir = base.join(name);
             fs::create_dir_all(&dir).unwrap();
@@ -4089,21 +4034,19 @@ mod tests {
         for dir in [&seen, &other, &target] {
             chmod(dir, 0o755);
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_an_entry_that_is_already_gone_is_not_an_error() {
-        let base = scratch("gone");
+        let base = TestDir::new("gone");
         assert!(matches!(remove_plain(&base.join("nope"), false), Ok(false)));
         assert!(matches!(remove_plain(&base.join("nope"), true), Ok(false)));
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_removing_a_tree_never_changes_what_a_link_in_it_points_to() {
         use std::os::unix::fs::symlink;
-        let base = scratch("ro_link");
+        let base = TestDir::new("ro_link");
         let outside = base.join("outside");
         let outside_sub = outside.join("sub");
         fs::create_dir_all(&outside_sub).unwrap();
@@ -4135,13 +4078,12 @@ mod tests {
         assert!(outside.join("keep").is_file());
         chmod(&outside, 0o755);
         chmod(&outside_sub, 0o755);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_access_is_only_given_to_a_directory_that_is_one() {
         use std::os::unix::fs::symlink;
-        let base = scratch("grant");
+        let base = TestDir::new("grant");
         let dir = base.join("dir");
         fs::create_dir_all(&dir).unwrap();
         chmod(&dir, 0o500);
@@ -4164,7 +4106,6 @@ mod tests {
         grant_owner_access(&file);
         assert_eq!(mode_of(&file), 0o400);
         chmod(&dir, 0o755);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -4172,7 +4113,7 @@ mod tests {
         if is_root() {
             return; // root can remove anything
         }
-        let base = scratch("ro_parent");
+        let base = TestDir::new("ro_parent");
         let parent = base.join("parent");
         fs::create_dir_all(parent.join("tree")).unwrap();
         fs::write(parent.join("file"), b"x").unwrap();
@@ -4184,12 +4125,11 @@ mod tests {
         assert_eq!(file.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(tree.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert!(parent.join("file").exists() && parent.join("tree").exists());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_emptying_a_directory_counts_what_went_and_what_stayed() {
-        let base = scratch("empty_count");
+        let base = TestDir::new("empty_count");
         fs::write(base.join("a"), vec![0u8; 100]).unwrap();
         fs::create_dir_all(base.join("d")).unwrap();
         fs::write(base.join("d/b"), vec![0u8; 200]).unwrap();
@@ -4226,7 +4166,6 @@ mod tests {
             chmod(&base, 0o755);
             assert!(unreadable.is_err());
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -4272,7 +4211,7 @@ mod tests {
             assert!(stdout.contains("FREED=0 NEW-FAILURES=2"), "{stdout}");
             return;
         }
-        let base = scratch("rm_reports");
+        let base = TestDir::new("rm_reports");
         let stuck = base.join("stuck");
         let locked = base.join("locked");
         fs::create_dir_all(&stuck).unwrap();
@@ -4296,11 +4235,6 @@ mod tests {
     // ordinary directory that the list of mounts it hands over names. If the
     // code went in anyway, it would remove what is in it, and the test would see.
 
-    /// A scratch directory spelled the way the kernel lists mounts: a real path.
-    fn real_scratch(name: &str) -> PathBuf {
-        fs::canonicalize(scratch(name)).unwrap()
-    }
-
     /// Write `len` bytes to `path`, making its directories.
     fn put(path: &Path, len: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4322,7 +4256,7 @@ mod tests {
 
     #[test]
     fn test_what_is_mounted_inside_a_tree_is_not_counted_in_it() {
-        let base = real_scratch("mount_size");
+        let base = TestDir::new("mount_size");
         let mounts = tree_with_two_mounts(&base);
         let outside = on_disk(&base.join("f"))
             + on_disk(&base.join("d/g"))
@@ -4341,13 +4275,12 @@ mod tests {
             dir_size_in(&base.join("m1"), &mounts),
             on_disk(&base.join("m1/keep1")) + on_disk(&base.join("m1/sub/more"))
         );
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_tree_reached_through_a_link_is_measured_around_its_mounts() {
         use std::os::unix::fs::symlink;
-        let base = real_scratch("mount_size_link");
+        let base = TestDir::new("mount_size_link");
         put(&base.join("real/cache/own"), 5000);
         put(&base.join("real/cache/mnt/theirs"), 90_000);
         symlink(base.join("real"), base.join("link")).unwrap();
@@ -4358,12 +4291,11 @@ mod tests {
         assert_eq!(dir_size_against(&base.join("link/cache"), &mounts), own);
         // A link itself is not followed: nothing is counted for it.
         assert_eq!(dir_size_against(&base.join("link"), &mounts), 0);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_file_mounted_over_a_file_is_left_and_not_counted_either() {
-        let base = real_scratch("mount_file");
+        let base = TestDir::new("mount_file");
         put(&base.join("plain"), 5000);
         put(&base.join("sub/bound"), 70_000);
         let bound = base.join("sub/bound");
@@ -4375,12 +4307,11 @@ mod tests {
         assert_eq!(emptied.left, vec![bound.clone()]);
         assert_eq!(emptied.failed, 0, "{emptied:?}");
         assert!(bound.is_file() && !base.join("plain").exists());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_mount_point_is_neither_removed_nor_entered() {
-        let base = real_scratch("mount_entry");
+        let base = TestDir::new("mount_entry");
         let mounts = tree_with_two_mounts(&base);
         let m1 = base.join("m1");
         let removal = remove_entry(&m1, true, &mounts).unwrap();
@@ -4399,12 +4330,11 @@ mod tests {
         assert!(!removal.removed);
         assert_eq!(removal.left, vec![file.clone()]);
         assert!(file.is_file());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_tree_is_removed_around_the_mounts_inside_it() {
-        let base = real_scratch("mount_around");
+        let base = TestDir::new("mount_around");
         let mounts = tree_with_two_mounts(&base);
         let removal = remove_entry(&base.join("d"), true, &mounts).unwrap();
         assert!(removal.removed);
@@ -4426,7 +4356,6 @@ mod tests {
         assert!(!base.join("f").exists());
         assert!(base.join("m1/keep1").is_file() && base.join("m1/sub/more").is_file());
         assert!(base.join("d/inner/m2/keep2").is_file());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -4490,7 +4419,7 @@ mod tests {
 
     #[test]
     fn test_a_name_that_begins_like_a_mount_point_is_not_one() {
-        let base = real_scratch("mount_prefix");
+        let base = TestDir::new("mount_prefix");
         put(&base.join("m/keep"), 5000);
         put(&base.join("mm/x"), 5000);
         put(&base.join("m.c"), 5000);
@@ -4500,12 +4429,11 @@ mod tests {
         assert_eq!(emptied.failed, 0, "{emptied:?}");
         assert!(m.join("keep").is_file());
         assert!(!base.join("mm").exists() && !base.join("m.c").exists());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_emptying_around_mounts_frees_what_the_preview_said() {
-        let base = real_scratch("mount_empty");
+        let base = TestDir::new("mount_empty");
         let mounts = tree_with_two_mounts(&base);
         let preview = dir_size_in(&base, &mounts);
         assert!(preview > 0);
@@ -4523,13 +4451,12 @@ mod tests {
             .collect();
         remaining.sort();
         assert_eq!(remaining, ["d", "m1"]);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_cache_reached_through_a_link_is_still_emptied_around_its_mounts() {
         use std::os::unix::fs::symlink;
-        let base = real_scratch("mount_link");
+        let base = TestDir::new("mount_link");
         put(&base.join("real/cache/file"), 5000);
         put(&base.join("real/cache/mnt/keep"), 5000);
         symlink(base.join("real"), base.join("link")).unwrap();
@@ -4540,7 +4467,6 @@ mod tests {
         assert!(freed > 0);
         assert!(!base.join("real/cache/file").exists());
         assert!(base.join("real/cache/mnt/keep").is_file());
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -4548,7 +4474,7 @@ mod tests {
         if is_root() {
             return; // root can remove anything
         }
-        let base = real_scratch("mount_perm");
+        let base = TestDir::new("mount_perm");
         put(&base.join("top/f"), 5000);
         put(&base.join("top/m/keep"), 5000);
         let m = base.join("top/m");
@@ -4562,7 +4488,6 @@ mod tests {
         assert!(base.join("top/m/keep").is_file());
         // It stays, so it got the owner's write access back and nothing else.
         assert_eq!(mode, 0o755);
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -4580,7 +4505,7 @@ mod tests {
             );
             return;
         }
-        let base = real_scratch("mount_nolist");
+        let base = TestDir::new("mount_nolist");
         put(&base.join("cache/file"), 5000);
         let before = failure_count();
         let freed = rm_contents_with(&base.join("cache"), Err(io::Error::other("no /proc here")));
@@ -4606,7 +4531,7 @@ mod tests {
             assert!(stdout.contains("NEW-FAILURES=0"), "{stdout}");
             return;
         }
-        let base = real_scratch("mount_said");
+        let base = TestDir::new("mount_said");
         put(&base.join("cache/file"), 5000);
         put(&base.join("cache/mnt/keep"), 5000);
         let before = failure_count();
@@ -4648,7 +4573,7 @@ mod tests {
     #[test]
     fn test_a_sweep_is_find_on_the_real_path_that_stays_in_its_file_system() {
         use std::os::unix::fs::symlink;
-        let base = real_scratch("sweep_args");
+        let base = TestDir::new("sweep_args");
         fs::create_dir_all(base.join("real/sub")).unwrap();
         symlink(base.join("real"), base.join("link")).unwrap();
         let real = base.join("real");
@@ -4668,12 +4593,11 @@ mod tests {
                 );
             }
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_directory_with_a_file_system_mounted_inside_it_is_not_swept() {
-        let base = real_scratch("sweep_inside");
+        let base = TestDir::new("sweep_inside");
         fs::create_dir_all(base.join("tree/deep/mnt")).unwrap();
         fs::create_dir_all(base.join("tree2")).unwrap();
         let (tree, deep, tree2) = (
@@ -4694,12 +4618,11 @@ mod tests {
             true,
         );
         assert!(done && calls.len() == 1, "{calls:?}");
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_sweep_needs_the_list_of_mounts_but_not_for_what_is_not_there() {
-        let base = real_scratch("sweep_edge");
+        let base = TestDir::new("sweep_edge");
         fs::create_dir_all(base.join("tree")).unwrap();
         let no_list = || Err(io::Error::other("no /proc here"));
         // No list is no answer: nothing is run, and it was not done.
@@ -4708,14 +4631,13 @@ mod tests {
         // Nothing there: nothing to empty, and no list or `find` is needed for that.
         let (done, calls) = sweep_run(&base.join("gone"), Sweep::Files, no_list(), false);
         assert!(done && calls.is_empty(), "{calls:?}");
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn test_a_directory_whose_real_name_cannot_be_passed_on_is_not_swept() {
         use std::os::unix::ffi::OsStringExt;
         use std::os::unix::fs::symlink;
-        let base = real_scratch("sweep_name");
+        let base = TestDir::new("sweep_name");
         let odd = base.join(std::ffi::OsString::from_vec(b"odd-\xff".to_vec()));
         fs::create_dir_all(&odd).unwrap();
         symlink(&odd, base.join("link")).unwrap();
@@ -4726,7 +4648,6 @@ mod tests {
             true,
         );
         assert!(!done && calls.is_empty(), "{calls:?}");
-        fs::remove_dir_all(&base).unwrap();
     }
 
     /// Whether a real file system can be mounted here, in a namespace that goes
@@ -4744,10 +4665,9 @@ mod tests {
 
     #[test]
     fn test_find_with_these_arguments_stays_out_of_another_file_system() {
-        let base = real_scratch("sweep_real_find");
+        let base = TestDir::new("sweep_real_find");
         if !can_mount_privately(&base) {
             eprintln!("skipped: this machine gives no private mount namespace");
-            fs::remove_dir_all(&base).unwrap();
             return;
         }
         // A tmpfs is mounted inside the tree, with what must survive in it. Run as
@@ -4781,6 +4701,5 @@ mod tests {
             // The mount was made in the child's namespace, so none of it is here.
             let _ = fs::remove_dir_all(tree);
         }
-        let _ = fs::remove_dir_all(&base);
     }
 }

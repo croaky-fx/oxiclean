@@ -2439,6 +2439,7 @@ pub fn nix_gc(deep: bool, dry_run: bool, yes: bool, disk_type: crate::detect::Di
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
 
     // ── What a step says about how it went ──
 
@@ -2663,8 +2664,7 @@ mod tests {
     #[test]
     fn test_aur_deferral_never_strands_a_cache() {
         use std::fs;
-        let base = std::env::temp_dir().join(format!("oxiclean_defer_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = TestDir::new("defer");
         fs::create_dir_all(base.join("paru")).unwrap();
         fs::write(base.join("paru/clone.tar"), vec![0u8; 4096]).unwrap();
         fs::create_dir_all(base.join("aura/snapshots")).unwrap();
@@ -2715,8 +2715,6 @@ mod tests {
             );
             assert!(!to_clean.iter().any(|p| p.ends_with("aura")));
         }
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2776,9 +2774,7 @@ mod tests {
     #[test]
     fn test_find_partial_downloads_selects_files_and_dirs() {
         use std::fs;
-        let tmp = std::env::temp_dir().join(format!("oxiclean_sweep_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
+        let tmp = TestDir::new("sweep");
 
         // The directory shape (which the old `-type f` filter silently missed),
         // the older file shape, and a real package that must be left alone.
@@ -2793,8 +2789,6 @@ mod tests {
         found.sort();
 
         assert_eq!(found, vec!["download-3kcUOv", "download-OldPart"]);
-
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2948,9 +2942,7 @@ mod tests {
     #[test]
     fn test_partition_never_selects_protected_for_deletion() {
         use std::fs;
-        let base = std::env::temp_dir().join(format!("oxiclean_cache_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        let base = TestDir::new("cache");
 
         // A protected model cache with a "huge" file, and a disposable browser
         // cache. Only the browser cache may be selected for cleaning.
@@ -2976,15 +2968,12 @@ mod tests {
             "huggingface model cache must NEVER be selected for deletion"
         );
         assert!(skipped.contains(&"huggingface".to_string()));
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_partition_keeps_application_state_and_model_weights() {
         use std::fs;
-        let base = std::env::temp_dir().join(format!("oxiclean_state_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = TestDir::new("state");
 
         // What each of them holds, laid out as the applications lay it out.
         let kept = [
@@ -3033,8 +3022,6 @@ mod tests {
         // Kept silently: `--dev` does not clean them, so there is nothing to
         // point the user at.
         assert!(!skipped_has_dev_cache(&skipped));
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -3194,9 +3181,8 @@ mod tests {
         // subtrees it needs, but removing the dir outright changes ownership
         // and mode, which a running emerge would then trip over.
         use std::fs;
-        let base = std::env::temp_dir().join(format!("oxiclean_portage_{}", std::process::id()));
+        let base = TestDir::new("portage");
         let build = base.join("portage");
-        let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(build.join("sys-devel/gcc-13/work")).unwrap();
         fs::write(build.join("sys-devel/gcc-13/work/a.o"), vec![0u8; 4096]).unwrap();
         fs::write(build.join("stale.log"), vec![0u8; 512]).unwrap();
@@ -3210,8 +3196,6 @@ mod tests {
         assert!(build.is_dir(), "the build dir itself must survive");
         assert_eq!(utils::dir_size(&build), 0, "everything inside is gone");
         assert_eq!(freed, before, "freed bytes must match what was there");
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     // ── Whether an emerge is running: only an answer counts ──
@@ -3372,12 +3356,9 @@ mod tests {
 
     // ── The sweep deletes only when told that nothing is building ──
 
-    /// A build tree with something in it, and the directory above it, which is
-    /// what a test removes afterwards.
-    fn leftovers(name: &str) -> (PathBuf, PathBuf) {
-        let base =
-            std::env::temp_dir().join(format!("oxiclean_sweep_{}_{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+    /// A build tree with something in it, and the directory that holds it.
+    fn leftovers(name: &str) -> (TestDir, PathBuf) {
+        let base = TestDir::new(&format!("sweep_{name}"));
         let build = base.join("portage");
         std::fs::create_dir_all(build.join("sys-devel/gcc-13/work")).unwrap();
         std::fs::write(build.join("sys-devel/gcc-13/work/a.o"), vec![0u8; 4096]).unwrap();
@@ -3386,7 +3367,7 @@ mod tests {
 
     #[test]
     fn test_the_sweep_deletes_once_root_says_no_build_is_running() {
-        let (base, build) = leftovers("idle");
+        let (_base, build) = leftovers("idle");
         let asked = std::cell::Cell::new(0);
         let removed = std::cell::RefCell::new(Vec::new());
         clear_build_leftovers(
@@ -3403,23 +3384,21 @@ mod tests {
         );
         assert_eq!(asked.get(), 1);
         assert_eq!(*removed.borrow(), vec![build.to_str().unwrap().to_string()]);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_the_sweep_leaves_the_tree_alone_while_a_build_is_running() {
-        let (base, build) = leftovers("running");
+        let (_base, build) = leftovers("running");
         let freed = clear_build_leftovers(&build, false, &|| Builds::Running, &|_| {
             panic!("deleted under a running build")
         });
         assert_eq!(freed, 0);
         assert!(build.join("sys-devel/gcc-13/work/a.o").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_the_sweep_leaves_the_tree_alone_when_nobody_can_say() {
-        let (base, build) = leftovers("unknown");
+        let (_base, build) = leftovers("unknown");
         let freed = clear_build_leftovers(
             &build,
             false,
@@ -3428,14 +3407,11 @@ mod tests {
         );
         assert_eq!(freed, 0);
         assert!(build.join("sys-devel/gcc-13/work/a.o").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_the_sweep_asks_nothing_of_a_tree_with_nothing_in_it() {
-        let base =
-            std::env::temp_dir().join(format!("oxiclean_sweep_{}_empty", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base = TestDir::new("sweep_empty");
         let build = base.join("portage");
         std::fs::create_dir_all(&build).unwrap();
         let freed = clear_build_leftovers(
@@ -3445,19 +3421,17 @@ mod tests {
             &|_| panic!("deleted from a tree with nothing in it"),
         );
         assert_eq!(freed, 0);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_a_dry_run_asks_nobody_and_deletes_nothing() {
-        let (base, build) = leftovers("dry");
+        let (_base, build) = leftovers("dry");
         let freed =
             clear_build_leftovers(&build, true, &|| panic!("a dry run asked root"), &|_| {
                 panic!("a dry run deleted")
             });
         assert_eq!(freed, 0);
         assert!(build.join("sys-devel/gcc-13/work/a.o").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -3473,18 +3447,9 @@ mod tests {
             &|_| panic!("deleted a directory that is not a portage tree"),
         );
         assert_eq!(freed, 0);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     // ── Cache base: XDG_CACHE_HOME is checked before anything is emptied ──
-
-    fn cache_scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("oxiclean_cachebase_{}_{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::canonicalize(dir).unwrap()
-    }
 
     /// The user running the tests as `roots` sees them, on a machine with no
     /// system directories, so the temp dir the fixtures live in is fair game.
@@ -3517,7 +3482,7 @@ mod tests {
 
     #[test]
     fn test_cache_base_is_dot_cache_unless_xdg_says_otherwise() {
-        let d = cache_scratch("default");
+        let d = TestDir::new("default");
         let home = d.join("home");
         std::fs::create_dir_all(home.join(".cache")).unwrap();
         let ctx = cache_ctx(&home);
@@ -3530,7 +3495,7 @@ mod tests {
 
     #[test]
     fn test_a_missing_cache_dir_is_absent_not_refused() {
-        let d = cache_scratch("absent");
+        let d = TestDir::new("absent");
         let home = d.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let ctx = cache_ctx(&home);
@@ -3547,7 +3512,7 @@ mod tests {
 
     #[test]
     fn test_no_home_and_no_xdg_means_no_cache_base() {
-        let d = cache_scratch("nohome");
+        let d = TestDir::new("nohome");
         let mut ctx = cache_ctx(&d);
         ctx.home = None;
         assert_eq!(cache_base_from(&ctx, None, None), CacheBase::Unknown);
@@ -3566,7 +3531,7 @@ mod tests {
 
     #[test]
     fn test_a_moved_cache_is_reported_as_relocated() {
-        let d = cache_scratch("moved");
+        let d = TestDir::new("moved");
         let home = d.join("home");
         let moved = d.join("data/cache");
         std::fs::create_dir_all(home.join(".cache")).unwrap();
@@ -3581,7 +3546,7 @@ mod tests {
     #[test]
     fn test_xdg_naming_the_default_place_relocates_nothing() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        let d = cache_scratch("samething");
+        let d = TestDir::new("samething");
         let home = d.join("home");
         let default = home.join(".cache");
         std::fs::create_dir_all(&default).unwrap();
@@ -3600,7 +3565,7 @@ mod tests {
 
     #[test]
     fn test_xdg_pointing_at_home_or_above_is_refused() {
-        let d = cache_scratch("athome");
+        let d = TestDir::new("athome");
         let home = d.join("home");
         std::fs::create_dir_all(home.join(".cache")).unwrap();
         let ctx = cache_ctx(&home);
@@ -3615,7 +3580,7 @@ mod tests {
 
     #[test]
     fn test_xdg_pointing_at_settings_or_documents_is_refused() {
-        let d = cache_scratch("reserved");
+        let d = TestDir::new("reserved");
         let home = d.join("home");
         std::fs::create_dir_all(home.join(".cache")).unwrap();
         let ctx = cache_ctx(&home);
@@ -3630,7 +3595,7 @@ mod tests {
     #[test]
     fn test_xdg_must_be_the_users_own_and_not_writable_by_others() {
         use std::os::unix::fs::PermissionsExt;
-        let d = cache_scratch("others");
+        let d = TestDir::new("others");
         let home = d.join("home");
         let moved = d.join("cache");
         std::fs::create_dir_all(&home).unwrap();
@@ -3653,7 +3618,7 @@ mod tests {
     #[test]
     fn test_a_dot_cache_that_leads_to_documents_is_refused() {
         use std::os::unix::fs::symlink;
-        let d = cache_scratch("sneaky");
+        let d = TestDir::new("sneaky");
         let home = d.join("home");
         std::fs::create_dir_all(home.join("Documents")).unwrap();
         symlink(home.join("Documents"), home.join(".cache")).unwrap();
@@ -3732,7 +3697,7 @@ mod tests {
     fn test_flatpaks_leftovers_are_swept_from_the_top_of_tmp_and_not_below_it() {
         use std::fs;
         use std::process::Command;
-        let tmp = cache_scratch("flatpak-sweep");
+        let tmp = TestDir::new("flatpak-sweep");
         let touch = |path: &str| {
             let path = tmp.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3764,7 +3729,6 @@ mod tests {
         ] {
             assert!(tmp.join(kept).exists(), "{kept} was removed");
         }
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3844,7 +3808,7 @@ odd-notes          1.0           8      latest/stable    pub           redisable
     #[test]
     fn test_a_refused_base_leaves_a_hand_pruned_helper_alone() {
         use std::fs;
-        let d = cache_scratch("aura");
+        let d = TestDir::new("aura");
         let aura_dir = d.join("aura");
         fs::create_dir_all(aura_dir.join("builds")).unwrap();
         fs::write(aura_dir.join("builds/leftover"), vec![0u8; 2048]).unwrap();
@@ -3874,14 +3838,13 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             aura_dir.join("snapshots/restore.json").exists(),
             "restore points survive"
         );
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn test_what_an_entry_frees_is_what_it_occupies_and_not_what_stays() {
         use std::fs;
         use std::os::unix::fs::symlink;
-        let base = cache_scratch("entry-size");
+        let base = TestDir::new("entry-size");
         let data = |n: u32| -> Vec<u8> {
             (0..n)
                 .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
@@ -3916,7 +3879,6 @@ odd-notes          1.0           8      latest/stable    pub           redisable
         fs::hard_link(base.join("file"), base.join("twin")).unwrap();
         assert_eq!(entry_size(&base.join("twin"), &none), 0);
         assert_eq!(entry_size(&base.join("missing"), &none), 0);
-        let _ = fs::remove_dir_all(&base);
     }
 
     /// Re-run the test `name` in a child process with `mode` in `OXI_CHILD` and
@@ -4007,7 +3969,7 @@ odd-notes          1.0           8      latest/stable    pub           redisable
     #[test]
     fn test_an_entry_frees_nothing_of_what_is_mounted_in_it() {
         use std::fs;
-        let base = cache_scratch("entry-size-mounts");
+        let base = TestDir::new("entry-size-mounts");
         let put = |name: &str, len: usize| {
             let path = base.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4027,7 +3989,6 @@ odd-notes          1.0           8      latest/stable    pub           redisable
         // The same trees with nothing mounted are counted whole.
         assert!(entry_size(&base.join("tree"), &Mounts::default()) > own);
         assert!(entry_size(&alone, &Mounts::default()) > 0);
-        let _ = fs::remove_dir_all(&base);
     }
 
     // ── Apport: measure only flat report files, never kdump subdirs ──
@@ -4035,9 +3996,7 @@ odd-notes          1.0           8      latest/stable    pub           redisable
     #[test]
     fn test_apport_report_size_ignores_subdirs() {
         use std::fs;
-        let base = std::env::temp_dir().join(format!("oxiclean_apport_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        let base = TestDir::new("apport");
 
         // Two flat Apport report files...
         fs::write(base.join("_usr_bin_foo.1000.crash"), vec![0u8; 100]).unwrap();
@@ -4058,8 +4017,6 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             on_disk("202607091200/vmcore") > reports,
             "the fixture is lopsided"
         );
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -4112,7 +4069,7 @@ odd-notes          1.0           8      latest/stable    pub           redisable
 
     #[test]
     fn test_distfiles_without_eclean_need_the_directory_to_be_there() {
-        let base = cache_scratch("distfiles-missing");
+        let base = TestDir::new("distfiles-missing");
         let missing = base.join("distfiles");
         let verdicts = distfiles_without_eclean(
             &bare_machine(),
@@ -4127,14 +4084,13 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             }
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_a_distdir_that_must_not_be_emptied_is_refused_before_anyone_is_asked() {
-        let base = cache_scratch("distfiles-refused");
+        let base = TestDir::new("distfiles-refused");
         let mut machine = bare_machine();
-        machine.system_dirs = vec![base.clone()];
+        machine.system_dirs = vec![base.to_path_buf()];
         let verdicts = distfiles_without_eclean(
             &machine,
             &base,
@@ -4148,13 +4104,12 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             }
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_distfiles_stay_unless_the_answer_is_yes_and_it_is_asked_at_the_real_path() {
         use std::os::unix::fs::symlink;
-        let base = cache_scratch("distfiles-no");
+        let base = TestDir::new("distfiles-no");
         let real = base.join("real");
         std::fs::create_dir_all(&real).unwrap();
         let link = base.join("distfiles");
@@ -4178,13 +4133,12 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             }
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_distfiles_are_swept_at_the_real_path_and_a_failed_sweep_is_a_failure() {
         use std::os::unix::fs::symlink;
-        let base = cache_scratch("distfiles-yes");
+        let base = TestDir::new("distfiles-yes");
         let real = base.join("real");
         std::fs::create_dir_all(&real).unwrap();
         let link = base.join("distfiles");
@@ -4214,13 +4168,12 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             }
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_a_distdir_whose_name_is_not_text_is_not_swept() {
         use std::os::unix::ffi::OsStrExt;
-        let base = cache_scratch("distfiles-bytes");
+        let base = TestDir::new("distfiles-bytes");
         let odd = base.join(OsStr::from_bytes(b"dist\xff"));
         std::fs::create_dir_all(&odd).unwrap();
         let verdicts = distfiles_without_eclean(
@@ -4233,14 +4186,13 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             [Verdict::Failed(said)] => assert!(said.contains("not text"), "{said}"),
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn test_distfiles_where_portage_used_to_keep_them_inside_usr_are_still_cleaned() {
         // /usr/portage/distfiles, with /usr a system tree: a system's own cache,
         // which a root from the environment would not be allowed to be.
-        let base = cache_scratch("distfiles-legacy");
+        let base = TestDir::new("distfiles-legacy");
         let usr = base.join("usr");
         let distfiles = usr.join("portage/distfiles");
         std::fs::create_dir_all(&distfiles).unwrap();
@@ -4259,7 +4211,6 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             matches!(verdicts.as_slice(), [Verdict::Failed(_)]),
             "{verdicts:?}"
         );
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -1173,64 +1173,56 @@ pub fn run(deep: bool, dry_run: bool, yes: bool) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
     use std::fs;
 
     // ── scan helpers behaviour ──────────────────────────
 
     #[test]
     fn test_scan_simple_skips_missing_dir() {
-        let p = Some(PathBuf::from("/tmp/oxiclean_definitely_not_exists_xyz"));
+        let tmp = TestDir::new("dev_missing");
+        let p = Some(tmp.join("not_there"));
         let c = scan_simple("ghost", p, "safe");
         assert!(c.is_none(), "missing directory must be reported as None");
     }
 
     #[test]
     fn test_scan_simple_skips_empty_dir() {
-        let dir = PathBuf::from("/tmp/oxiclean_dev_empty");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let c = scan_simple("empty", Some(dir.clone()), "safe");
+        let dir = TestDir::new("dev_empty");
+        let c = scan_simple("empty", Some(dir.to_path_buf()), "safe");
         assert!(c.is_none(), "0-byte directory must be reported as None");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_scan_simple_reports_size() {
-        let dir = PathBuf::from("/tmp/oxiclean_dev_nonempty");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("dev_nonempty");
         fs::write(dir.join("a"), b"hello world").unwrap();
-        let c = scan_simple("real", Some(dir.clone()), "safe").expect("expected Some");
+        let c = scan_simple("real", Some(dir.to_path_buf()), "safe").expect("expected Some");
         assert_eq!(c.name, "real");
         // What the file occupies on disk (a block, not its eleven bytes).
         let on_disk = utils::allocated(&fs::metadata(dir.join("a")).unwrap());
         assert!(on_disk > 0);
         assert_eq!(c.size, on_disk);
         assert!(!c.needs_redownload);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_scan_redownload_sets_flag() {
-        let dir = PathBuf::from("/tmp/oxiclean_dev_redl");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("dev_redl");
         fs::write(dir.join("a"), b"x").unwrap();
-        let c = scan_redownload("redl", Some(dir.clone()), "re-download").expect("Some");
+        let c = scan_redownload("redl", Some(dir.to_path_buf()), "re-download").expect("Some");
         assert!(c.needs_redownload);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_has_entries_sees_a_cache_without_measuring_it() {
-        let dir = std::env::temp_dir().join(format!("oxiclean_dev_entries_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let tmp = TestDir::new("dev_entries");
+        let dir = tmp.join("cache");
         assert!(!has_entries(&dir), "a directory that is not there is empty");
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         assert!(!has_entries(&dir), "so is one with nothing in it");
         fs::write(dir.join("a"), b"x").unwrap();
         assert!(has_entries(&dir));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // ── cleanable_size: --deep gating ───────────────────
@@ -1265,9 +1257,7 @@ mod tests {
     /// guarantee explicit.
     #[test]
     fn test_clean_dir_contents_except_preserves_listed() {
-        let root = PathBuf::from("/tmp/oxiclean_dev_except");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = TestDir::new("dev_except");
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::write(root.join("bin/installed_tool"), b"binary").unwrap();
         fs::create_dir_all(root.join("registry")).unwrap();
@@ -1279,7 +1269,6 @@ mod tests {
         assert!(freed >= 5);
         assert!(root.join("bin/installed_tool").exists(), "bin must survive");
         assert!(!root.join("registry").exists(), "registry must be gone");
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// Cargo's `bin/` directory holds user-installed binaries like
@@ -1440,11 +1429,8 @@ mod tests {
 
     /// A repository in a fresh directory with a real path; `files` are
     /// (path, contents) below it.
-    fn maven_repo(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
-        let root = base.join(format!("oxiclean_m2_{name}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+    fn maven_repo(name: &str, files: &[(&str, &str)]) -> TestDir {
+        let root = TestDir::new(&format!("m2_{name}"));
         for (path, body) in files {
             let file = root.join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1458,7 +1444,7 @@ mod tests {
     /// One of each kind: fetched (with the checksums and the failed download's
     /// note Maven leaves beside it), installed here, without any record, and
     /// fetched but with a file of someone's own beside it.
-    fn mixed_repo(name: &str) -> PathBuf {
+    fn mixed_repo(name: &str) -> TestDir {
         maven_repo(
             name,
             &[
@@ -1575,7 +1561,6 @@ mod tests {
         assert_eq!(repo.fetched, vec![root.join(LANG3)]);
         // Installed here, no record, and a file the record does not list.
         assert_eq!(repo.kept, 3);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1594,7 +1579,6 @@ mod tests {
         let repo = read_maven_repo(&root);
         assert!(repo.fetched.is_empty(), "{repo:?}");
         assert_eq!(repo.kept, 2);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1610,7 +1594,6 @@ mod tests {
         for kept in KEPT_FILES {
             assert!(root.join(kept).is_file(), "{kept} was removed");
         }
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1630,7 +1613,6 @@ mod tests {
         // The directories that held only what went are gone; the repository stays.
         assert!(root.is_dir());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1653,22 +1635,18 @@ mod tests {
         assert!(outside.join("1.0/a-1.0.jar").is_file());
         assert!(fs::symlink_metadata(root.join("com/me/linked")).is_ok());
         assert!(fs::symlink_metadata(root.join("outside")).is_ok());
-        fs::remove_dir_all(&root).unwrap();
-        fs::remove_dir_all(&outside).unwrap();
     }
 
     #[test]
     fn test_a_repository_that_is_a_link_is_not_followed() {
         use std::os::unix::fs::symlink;
         let real = mixed_repo("linked_repo");
-        let link = real.with_file_name(format!("oxiclean_m2_link_{}", std::process::id()));
-        let _ = fs::remove_file(&link);
+        let holder = TestDir::new("m2_holder");
+        let link = holder.join("repo");
         symlink(&real, &link).unwrap();
         assert!(scan_maven(Some(link.clone())).is_none());
         assert_eq!(clean_maven_with(&link, Ok(Mounts::default())), 0);
         assert!(real.join(LANG3).is_dir(), "it was cleaned through the link");
-        fs::remove_file(&link).unwrap();
-        fs::remove_dir_all(&real).unwrap();
     }
 
     #[test]
@@ -1678,7 +1656,6 @@ mod tests {
         let mounts = Mounts::of(&[&version]);
         assert_eq!(clean_maven_with(&root, Ok(mounts)), 0);
         assert!(version.join("commons-lang3-3.12.0.jar").is_file());
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1687,13 +1664,12 @@ mod tests {
         let freed = clean_maven_with(&root, Err(std::io::Error::other("no /proc here")));
         assert_eq!(freed, 0);
         assert!(root.join(LANG3).is_dir());
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn test_the_scan_counts_what_a_clean_would_free() {
         let root = mixed_repo("scan");
-        let cache = scan_maven(Some(root.clone())).expect("something to clean");
+        let cache = scan_maven(Some(root.to_path_buf())).expect("something to clean");
         assert_eq!(cache.name, "maven (.m2)");
         assert!(cache.needs_redownload);
         assert!(
@@ -1705,7 +1681,6 @@ mod tests {
             cache.size,
             utils::dir_size_in(&root.join(LANG3), &Mounts::default())
         );
-        fs::remove_dir_all(&root).unwrap();
 
         // Nothing that can be fetched again: nothing to list, however much is there.
         let mine = maven_repo(
@@ -1715,9 +1690,8 @@ mod tests {
                 ("com/me/app/1.0/app-1.0.jar", "x"),
             ],
         );
-        assert!(scan_maven(Some(mine.clone())).is_none());
+        assert!(scan_maven(Some(mine.to_path_buf())).is_none());
         assert!(scan_maven(Some(mine.join("missing"))).is_none());
         assert!(scan_maven(None).is_none());
-        fs::remove_dir_all(&mine).unwrap();
     }
 }

@@ -2537,19 +2537,9 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
 
     // ── staging and installing ──────────────────────
 
+    use crate::testdir::TestDir;
     use std::cell::RefCell;
     use std::os::unix::fs::symlink;
-
-    /// A fresh, empty directory for one test.
-    fn scratch(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "oxiclean-update-test.{}.{label}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o7777
@@ -2566,7 +2556,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
 
     #[test]
     fn test_staging_never_follows_a_link_or_overwrites_anything() {
-        let dir = scratch("exclusive");
+        let dir = TestDir::new("exclusive");
         let victim = dir.join("victim");
         let link = dir.join("link");
         symlink(&victim, &link).unwrap(); // dangling
@@ -2583,17 +2573,16 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         write_new(&fresh, b"hello").unwrap();
         assert_eq!(fs::read(&fresh).unwrap(), b"hello");
         assert_eq!(mode(&fresh), 0o700, "owner only until it is installed");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_a_staged_file_beside_the_target_is_private_and_cleans_up() {
-        let dir = scratch("beside");
+        let dir = TestDir::new("beside");
         let staged = Staged::beside(&dir, b"payload").unwrap();
         let path = staged.path.clone();
         assert_eq!(
             path.parent().unwrap(),
-            dir,
+            &*dir,
             "same directory, so rename is atomic"
         );
         assert!(path
@@ -2606,7 +2595,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         drop(staged);
         assert!(!path.exists(), "dropped without being installed");
         assert!(names(&dir).is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2628,7 +2616,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
 
     #[test]
     fn test_an_install_replaces_the_target_atomically_and_leaves_nothing_behind() {
-        let dir = scratch("install");
+        let dir = TestDir::new("install");
         let target = dir.join("oxiclean");
         fs::write(&target, b"old binary").unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
@@ -2649,15 +2637,14 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         // rename can then be atomic, while still private.
         let seen = seen.borrow();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0.parent().unwrap(), dir);
+        assert_eq!(seen[0].0.parent().unwrap(), &*dir);
         assert_eq!(seen[0].1, b"new binary");
         assert_eq!(seen[0].2, 0o700);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_a_failed_check_installs_nothing() {
-        let dir = scratch("checkfail");
+        let dir = TestDir::new("checkfail");
         let target = dir.join("oxiclean");
         fs::write(&target, b"old binary").unwrap();
         let check = |_: &Path| Err("it reports 1.2.3".to_string());
@@ -2666,7 +2653,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         assert_eq!(r, Err("it reports 1.2.3".to_string()));
         assert_eq!(fs::read(&target).unwrap(), b"old binary");
         assert_eq!(names(&dir), ["oxiclean"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2674,7 +2660,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         if utils::is_root() {
             return; // root can write anywhere, so this branch is unreachable
         }
-        let dir = scratch("readonly");
+        let dir = TestDir::new("readonly");
         let target = dir.join("oxiclean");
         fs::write(&target, b"old binary").unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
@@ -2713,9 +2699,8 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         let (staged, content, file_mode, dir_mode) = &checked[0];
         assert_eq!(content, b"new binary");
         assert_eq!((*file_mode, *dir_mode), (0o700, 0o700));
-        assert_ne!(staged.parent().unwrap(), dir);
+        assert_ne!(staged.parent().unwrap(), &*dir);
         assert!(!staged.exists() && !staged.parent().unwrap().exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2723,7 +2708,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         if utils::is_root() {
             return;
         }
-        let dir = scratch("readonly2");
+        let dir = TestDir::new("readonly2");
         let target = dir.join("oxiclean");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         let never = |_: &[u8], _: &Path| -> Result<(), String> { panic!("must not be reached") };
@@ -2737,12 +2722,11 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(r, Err("the privileged install failed".to_string()));
         assert!(names(&dir).is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_a_missing_directory_is_an_error_not_a_reason_to_escalate() {
-        let dir = scratch("missing");
+        let dir = TestDir::new("missing");
         let target = dir.join("no-such-dir").join("oxiclean");
         let ok = |_: &Path| Ok(());
         let never = |_: &[u8], _: &Path| -> Result<(), String> { panic!("must not be reached") };
@@ -2751,7 +2735,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
             matches!(&r, Err(why) if why.contains("cannot write next to")),
             "{r:?}"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // ── the script root runs ────────────────────────
@@ -2772,7 +2755,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
 
     #[test]
     fn test_the_install_script_installs_exactly_what_it_is_sent() {
-        let dir = scratch("script");
+        let dir = TestDir::new("script");
         let target = dir.join("oxiclean");
         fs::write(&target, b"old binary").unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
@@ -2783,12 +2766,11 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
             assert_eq!(mode(&target), 0o755);
             assert_eq!(names(&dir), ["oxiclean"], "no temp file left behind");
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_the_install_script_refuses_a_short_or_long_transfer() {
-        let dir = scratch("script-short");
+        let dir = TestDir::new("script-short");
         let target = dir.join("oxiclean");
         fs::write(&target, b"old binary").unwrap();
         let bytes = test_bytes(10_000);
@@ -2811,7 +2793,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
             &bytes
         ));
         assert_eq!(names(&dir), ["oxiclean"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2820,7 +2801,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         // installer must not be steerable by them: the temp file is made by
         // mktemp, exclusively and under a name nobody can guess, rather than
         // under one anyone could plant a link at ahead of time.
-        let dir = scratch("script-planted");
+        let dir = TestDir::new("script-planted");
         let victim = dir.join("victim");
         fs::write(&victim, b"precious").unwrap();
         for name in [
@@ -2838,7 +2819,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         assert!(run_install_script(&target, &dir, bytes.len(), &bytes));
         assert_eq!(fs::read(&target).unwrap(), bytes);
         assert_eq!(fs::read(&victim).unwrap(), b"precious");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2846,7 +2826,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         // The old script spliced the paths into `sh -c '…'` between quotes. Here
         // they are positional parameters, so a name stuffed with quotes,
         // substitutions and separators is only ever a name.
-        let base = scratch("script-names");
+        let base = TestDir::new("script-names");
         let nasty_dir = base.join("a b'c\"d $(touch PWNED1) `touch PWNED2` ;touch PWNED3;\n\\ *");
         fs::create_dir(&nasty_dir).unwrap();
         let target = nasty_dir.join("ox'i\n$HOME $(touch PWNED4)");
@@ -2868,7 +2848,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
                 panic!("{marker} was created: a file name was run as code");
             }
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     // ── the self-check ──────────────────────────────
@@ -2929,7 +2908,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
 
     #[test]
     fn test_self_check_kills_what_does_not_answer() {
-        let dir = scratch("selfcheck-kill");
+        let dir = TestDir::new("selfcheck-kill");
         let pidfile = dir.join("pid");
         let started = Instant::now();
         // `exec` keeps the pid, so the pid on file is the one that must die.
@@ -2955,7 +2934,6 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
             "process {} is still alive",
             pid.trim()
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2997,14 +2975,13 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
 
     #[test]
     fn test_self_check_explains_a_file_it_may_not_run() {
-        let dir = scratch("selfcheck-noexec");
+        let dir = TestDir::new("selfcheck-noexec");
         let file = dir.join("oxiclean");
         fs::write(&file, b"#!/bin/sh\necho hi\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         let r = self_check(&file, &["--version"], "hi", SECS_5);
         let said = why(&r);
         assert!(said.contains("noexec") && said.contains("TMPDIR"), "{said}");
-        fs::remove_dir_all(&dir).unwrap();
 
         let r = self_check(Path::new("/nonexistent/oxiclean"), &[], "x", SECS_5);
         assert!(why(&r).starts_with("it could not be run"), "{r:?}");
