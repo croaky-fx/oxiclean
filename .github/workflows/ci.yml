@@ -38,11 +38,15 @@ jobs:
       - run: cargo test --locked --verbose
       - run: cargo clippy --locked -- -D warnings
       - run: cargo fmt -- --check
-      - name: Release signing script
+      - name: Install minisign
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq minisign
-          scripts/test-sign-release.sh
+      - name: Release signing script
+        run: scripts/test-sign-release.sh
+      # Runs the debug binary built above: it is what the fake release serves.
+      - name: Installer
+        run: scripts/test-install.sh
 
   msrv:
     name: Oldest supported Rust

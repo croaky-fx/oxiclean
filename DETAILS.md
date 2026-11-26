@@ -323,10 +323,21 @@ already escapes its strings.
   printed with control characters removed and a label saying so. `--update --json`
   is refused with one JSON document and exit status 2: the command asks first, and
   reports in text.
+- **`install.sh` checks the same signature when `minisign` is installed.** It
+  downloads `SHA256SUMS` and `SHA256SUMS.minisig` before the binary, verifies them
+  against the keys written in the script (`minisign -V -H`, prehashed signatures
+  only), requires the signed comment to read `oxiclean X.Y.Z`, finds exactly one
+  line of the list for its binary, and compares that digest with the download
+  before the binary is run or installed. The binary must then print the signed
+  version. Any failure stops the script with nothing installed. Without `minisign`
+  it warns and installs as before; `OXICLEAN_VERIFY=require` makes that an error,
+  before anything is downloaded. The keys in the script are a copy of
+  `minisign.pub`, and a unit test fails if the two differ.
 
 What this does not cover is listed in
-[RELEASING.md](RELEASING.md#what-this-does-not-cover): `install.sh` still trusts
-TLS and GitHub, and releases up to 1.8.0 have the old updater.
+[RELEASING.md](RELEASING.md#what-this-does-not-cover): the limits of the
+installer's check (it needs `minisign`, and the key comes with the script), and
+releases up to 1.8.0, which have the old updater.
 
 ### Portage build-tmp cleanup
 

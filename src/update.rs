@@ -1540,6 +1540,23 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
     }
 
     #[test]
+    fn test_the_installer_trusts_the_same_keys() {
+        // install.sh carries its own copy of the key lines, separated by spaces.
+        // A release signed with a rotated key has to pass in both places.
+        let script = include_str!("../install.sh");
+        let mut found = script
+            .lines()
+            .filter_map(|l| l.strip_prefix("KEYS=\"")?.strip_suffix('"'));
+        let keys = found.next().expect("install.sh has no KEYS=\"...\" line");
+        assert!(found.next().is_none(), "install.sh has two KEYS lines");
+        assert_eq!(
+            keys.split_whitespace().collect::<Vec<_>>(),
+            keys_in(EMBEDDED_KEYS),
+            "KEYS in install.sh must hold the key lines of minisign.pub"
+        );
+    }
+
+    #[test]
     #[ignore = "run by the release workflow: a release has to be able to update itself"]
     fn release_builds_must_ship_an_update_key() {
         assert!(

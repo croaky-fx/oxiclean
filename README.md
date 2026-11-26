@@ -108,9 +108,20 @@ curl -fsSL https://raw.githubusercontent.com/croaky-fx/oxiclean/main/install.sh 
 Detects your CPU and libc (glibc/musl), downloads the latest release over HTTPS
 to a temp dir, checks that it is a Linux binary that runs, and installs it to
 `/usr/local/bin` (asks for sudo only for that final step). Force a libc with
-`OXICLEAN_LIBC=musl` if auto-detection is wrong. The script does not check a
-signature: what you trust there is HTTPS and GitHub. `oxiclean --update` is
-stricter, as described below.
+`OXICLEAN_LIBC=musl` if auto-detection is wrong.
+
+If [minisign](https://jedisct1.github.io/minisign/) is installed, the script also
+checks the release's signature, the same one `--update` checks (see below), and
+installs nothing that fails. Without `minisign` it says so, goes ahead on HTTPS
+and GitHub alone, and ends with a reminder that nothing was checked. To refuse an
+unchecked install, run it with `OXICLEAN_VERIFY=require`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/croaky-fx/oxiclean/main/install.sh | OXICLEAN_VERIFY=require sh
+```
+
+The key is written into the script, so the check covers the release files, not
+the script.
 
 **Arch (AUR):**
 ```bash

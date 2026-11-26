@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Security
+- **`install.sh` checks the release signature when `minisign` is installed.** The
+  script downloads the signed checksum list first and verifies it against the
+  maintainer's key, which is written into the script. It installs nothing unless
+  the binary it downloaded matches that list and reports the version that was
+  signed. Without `minisign` it says so and installs as before; with
+  `OXICLEAN_VERIFY=require` it stops instead. The key comes with the script, so
+  the check covers the release files, not the script itself.
+
 ### Fixed
 - **`--cache` no longer deletes data that applications keep in `~/.cache`.** Some of
   what lives there can't be rebuilt. A JetBrains IDE stores its Local History in

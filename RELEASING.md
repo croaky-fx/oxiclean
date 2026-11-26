@@ -176,7 +176,9 @@ line itself with `-P RWQ...` to check against the others.
 ## Rotating or losing the key
 
 `minisign.pub` may hold several keys (paste the new `minisign.pub` under the old
-one); a release is accepted if any of them verifies it.
+one); a release is accepted if any of them verifies it. `install.sh` keeps a copy
+of the key lines in its `KEYS` line, separated by spaces: change it in the same
+commit. A unit test fails when the two differ.
 
 - **Planned rotation.** In release N, add the new public key beside the old one
   and sign with the *old* key: every client that updates to N then trusts both.
@@ -194,8 +196,13 @@ one); a release is accepted if any of them verifies it.
 
 ## What this does not cover
 
-- `install.sh`, the first install, still downloads over HTTPS without checking
-  the signature. It is the bootstrap path and the next thing to harden.
+- `install.sh` checks the signature only where `minisign` is installed. Without
+  it the script warns and goes ahead on HTTPS and GitHub alone, unless
+  `OXICLEAN_VERIFY=require` is set. The key is written into the script, which
+  itself comes over HTTPS from GitHub, so the check covers the release files and
+  not the script. And the script cannot tell which release is the newest: a
+  genuine older release served as "latest" would install, where `--update`
+  refuses it.
 - Clients up to and including 1.8.0 have the old updater, which checks nothing:
   they get the first signed release through it. Every update after that is
   verified.
@@ -211,3 +218,10 @@ one); a release is accepted if any of them verifies it.
 throwaway keys and a fake `gh`. It needs `minisign` installed, never touches the
 network or your real key, and runs in CI. The updater's own tests (`cargo test`)
 use real minisign-made signatures. Neither needs the production key.
+
+`scripts/test-install.sh` does the same for `install.sh`: it runs the script
+against a fake `curl` and releases signed with throwaway keys, and tries the cases
+that must fail (wrong key, altered list or binary, unsigned release, no `minisign`,
+`OXICLEAN_VERIFY=require`). It needs `minisign` and a built
+`target/debug/oxiclean`, and runs in CI. `SH=dash` (or `SH="bash --posix"`) picks
+the shell that runs the script.
