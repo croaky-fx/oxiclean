@@ -3896,12 +3896,15 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // A child that never reads its input (the `--json` one) can be gone
+        // before this is written.
+        match input.write_all(stdin.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(e) => panic!("could not write to the child: {e}"),
+        }
+        drop(input);
         let out = child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr);
