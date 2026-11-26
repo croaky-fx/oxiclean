@@ -565,6 +565,27 @@ fn fetch_error(e: ureq::Error) -> FetchError {
     }
 }
 
+/// A reader that refuses to read once `at` has passed. ureq cuts a transfer off
+/// at its deadline only while it is waiting for bytes. When the deadline falls
+/// between two reads, the time left is zero, ureq waits another second for the
+/// next bytes instead, and a sender that keeps them coming is never stopped.
+struct Deadline<R> {
+    inner: R,
+    at: Instant,
+}
+
+impl<R: Read> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if Instant::now() >= self.at {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out before the transfer finished",
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
 impl Fetch for Http {
     fn get(
         &self,
@@ -573,6 +594,7 @@ impl Fetch for Http {
         limit: u64,
         within: Duration,
     ) -> Result<Vec<u8>, FetchError> {
+        let deadline = Instant::now() + within;
         let mut response = self
             .agent
             .get(url)
@@ -586,7 +608,10 @@ impl Fetch for Http {
         // so on its own it would not stop a small compressed body from
         // inflating without bound. Taking from the decoded reader bounds what we
         // actually keep: at most `limit` bytes are accepted, one more is an error.
-        let mut reader = response.body_mut().with_config().limit(limit + 1).reader();
+        let mut reader = Deadline {
+            inner: response.body_mut().with_config().limit(limit + 1).reader(),
+            at: deadline,
+        };
         let mut body = Vec::new();
         reader
             .by_ref()
@@ -2513,6 +2538,37 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         );
         assert!(matches!(r, Err(FetchError::Failed(_))), "{r:?}");
         assert!(started.elapsed() < SECS_5, "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn test_a_transfer_is_stopped_between_reads_once_its_deadline_has_passed() {
+        // A sender that always has more, as a fast one looks to a client that is
+        // never left waiting for it.
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                buf.fill(b'x');
+                Ok(buf.len())
+            }
+        }
+        struct Untouchable;
+        impl Read for Untouchable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("read after the deadline");
+            }
+        }
+        let mut buf = [0u8; 4];
+        let mut in_time = Deadline {
+            inner: Endless,
+            at: Instant::now() + Duration::from_secs(60),
+        };
+        assert_eq!(in_time.read(&mut buf).unwrap(), 4);
+        let mut too_late = Deadline {
+            inner: Untouchable,
+            at: Instant::now(),
+        };
+        let err = too_late.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

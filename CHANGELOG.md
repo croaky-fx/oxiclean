@@ -20,6 +20,10 @@
   at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash.
   `--cache` now skips all of these without a message, the way it already skips the
   model caches, and it keeps whisper's model weights in `~/.cache/whisper` as well.
+- **`--update` stops a transfer when its time limit is up.** The limit (30 seconds for
+  release information, 5 minutes for the binary) was only enforced while the program
+  waited for data, so a server that kept sending could outlast it. It is now checked
+  before every read.
 
 ## [1.9.0] - 2026-11-05
 
