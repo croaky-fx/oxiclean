@@ -11,6 +11,15 @@
   `OXICLEAN_VERIFY=require` it stops instead. The key comes with the script, so
   the check covers the release files, not the script itself.
 
+### Changed
+- **`--update` shows what is new from a text the signature covers.** Each release
+  now carries a short text of what changed for the people using it, and the signed
+  checksum list names that text next to the binaries. `--update` prints the part
+  newer than your version before it asks, so if you are several releases behind you
+  see all of them. A text that is missing or different from the signed one stops the
+  update. The notes on GitHub's release page are no longer printed. Versions up to
+  1.9.0 still print them, marked as unsigned.
+
 ### Fixed
 - **`--cache` no longer deletes data that applications keep in `~/.cache`.** Some of
   what lives there can't be rebuilt. A JetBrains IDE stores its Local History in

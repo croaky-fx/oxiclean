@@ -161,7 +161,7 @@ place:
 oxiclean --update
 ```
 
-It checks GitHub for a newer release, shows the release notes, and — after you
+It checks GitHub for a newer release, shows what is new in it, and — after you
 confirm — downloads the right binary for your CPU and libc, verifies it, and
 swaps it in atomically. Use `oxiclean --update -y` to skip the prompt (handy in
 a cron job). Networking is built in (via `ureq` + `rustls`), so no `curl` or
@@ -173,9 +173,10 @@ key, and the public half of that key is built into the binary. `--update`
 installs a release only if the signature is valid, the signed list names the
 checksum of the file it downloaded, the release is newer than the one you run,
 and the new binary then reports the version it was signed as. Anything else is
-refused and your binary stays as it is. The release notes it prints are not
-signed, so they are shown with control characters removed. Releases up to 1.8.0
-have the older updater, which checks less: they receive the first signed release
+refused and your binary stays as it is. What is new comes in a short text that
+the same signature covers, so what you read is what the maintainer approved. If
+you are several releases behind, it lists all of them. Releases up to 1.8.0 have
+the older updater, which checks less: they receive the first signed release
 through it, and every update after that is verified.
 [How a release is signed →](RELEASING.md)
 

@@ -2,8 +2,8 @@
 //  Self-update — `oxiclean --update`
 // ═══════════════════════════════════════════════════
 //
-// Checks GitHub for a newer release, shows its notes, and (with consent)
-// swaps the running binary for the new one.
+// Checks GitHub for a newer release, shows what is new in it, and (with
+// consent) swaps the running binary for the new one.
 //
 // What gets downloaded is about to run — as root, when the binary lives in
 // /usr/local/bin — so it is trusted only after a key we ship has vouched for
@@ -14,6 +14,9 @@
 //   embedded from `minisign.pub`; the checksum list then pins every asset to
 //   exact bytes. TLS shows that we reached GitHub, not that the maintainer
 //   published what we received.
+// * **What is new is signed too.** The list also names `WHATSNEW.txt`, the text
+//   shown before the prompt. It is fetched only after the list has passed and
+//   must match its digest. The release notes GitHub shows are never printed.
 // * **The signature names the release.** Its signed "trusted comment" must read
 //   `oxiclean X.Y.Z`, equal the release being installed, and be newer than the
 //   running binary, so a genuine old release replayed as "latest" is refused.
@@ -34,7 +37,7 @@
 //   fail. The only safe swap is `rename(2)` over the target — the new binary is
 //   written to a temp file *in the same directory* and renamed into place.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -60,9 +63,12 @@ const API_LATEST: &str = "https://api.github.com/repos/croaky-fx/oxiclean/releas
 /// no key at all the updater refuses to run, so a build never installs on faith.
 const EMBEDDED_KEYS: &str = include_str!("../minisign.pub");
 
-/// Names of the two signed-release assets besides the binaries themselves.
+/// Names of the signed-release assets besides the binaries themselves: the
+/// checksum list, its signature, and the text of what is new. The list names the
+/// last one like a binary, so the one signature covers it.
 const SUMS_NAME: &str = "SHA256SUMS";
 const SIG_NAME: &str = "SHA256SUMS.minisig";
+const NOTES_NAME: &str = "WHATSNEW.txt";
 
 // A response larger than its cap is an error, never a truncated success. The
 // caps are generous for what these files are (a release is a few MB), tight
@@ -70,6 +76,7 @@ const SIG_NAME: &str = "SHA256SUMS.minisig";
 const MAX_API_BYTES: u64 = 1 << 20;
 const MAX_SUMS_BYTES: u64 = 64 << 10;
 const MAX_SIG_BYTES: u64 = 4 << 10;
+const MAX_NOTES_BYTES: u64 = 16 << 10;
 const MAX_BINARY_BYTES: u64 = 64 << 20;
 
 /// Deadline for a whole request, DNS to last byte. A server that stalls or
@@ -82,7 +89,6 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
-    body: Option<String>,
 }
 
 // ── pure, testable helpers ──────────────────────────
@@ -172,9 +178,9 @@ fn signed_version(trusted_comment: &str) -> Option<String> {
 }
 
 /// One line of text from the network, safe to print: tabs become spaces and
-/// everything in [`utils::is_terminal_hazard`] disappears. Release notes are free text
-/// from an API; without this a hostile one could repaint the screen or move the
-/// cursor over the prompt that asks for consent.
+/// everything in [`utils::is_terminal_hazard`] disappears. An API answer, or a
+/// text that is only ever printed, is free text; without this a hostile one could
+/// repaint the screen or move the cursor over the prompt that asks for consent.
 fn sanitize_line(line: &str) -> String {
     line.chars()
         .map(|c| if c == '\t' { ' ' } else { c })
@@ -262,6 +268,8 @@ enum Refusal {
     NoAsset(String),
     /// The downloaded bytes are not the ones the signed list names.
     HashMismatch,
+    /// The what's-new text is not the one the signed list names.
+    NotesMismatch,
 }
 
 impl fmt::Display for Refusal {
@@ -300,6 +308,9 @@ impl fmt::Display for Refusal {
             Refusal::HashMismatch => {
                 write!(f, "the download does not match its signed checksum")
             }
+            Refusal::NotesMismatch => {
+                write!(f, "{NOTES_NAME} does not match its signed checksum")
+            }
         }
     }
 }
@@ -313,12 +324,14 @@ fn keys_in(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// A release that passed [`verify_release`]: the version the signature names
-/// and the digest the signed list gives for this platform's binary.
+/// A release that passed [`verify_release`]: the version the signature names,
+/// the digest the signed list gives for this platform's binary, and the one it
+/// gives for the what's-new text, if it names one.
 #[derive(Debug)]
 struct Verified {
     version: String,
     sha256: [u8; 32],
+    notes: Option<[u8; 32]>,
 }
 
 /// Decide whether the checksum list `sums` and its signature `sig` may be
@@ -329,8 +342,8 @@ struct Verified {
 /// In order: some key verifies the signature (prehashed minisign only); its
 /// signed comment names a release; that release is the one being offered; it is
 /// newer than `current`; and the list holds exactly one well-formed entry for
-/// `asset`. The comment is covered by minisign's global signature, so it cannot
-/// be edited without the key.
+/// `asset`, and at most one for the what's-new text. The comment is covered by
+/// minisign's global signature, so it cannot be edited without the key.
 fn verify_release(
     keys: &[&str],
     current: &str,
@@ -386,30 +399,30 @@ fn verify_release(
 
     let manifest =
         std::str::from_utf8(sums).map_err(|_| Refusal::BadManifest("not text".to_string()))?;
+    let entries = read_manifest(manifest)?;
     Ok(Verified {
         version: signed,
-        sha256: find_digest(manifest, asset)?,
+        sha256: *entries
+            .get(asset)
+            .ok_or_else(|| Refusal::NoAsset(asset.to_string()))?,
+        notes: entries.get(NOTES_NAME).copied(),
     })
 }
 
-/// The digest `manifest` gives for `asset`. The whole list has to be well formed
-/// (a malformed or duplicated line anywhere is a refusal, not something to skip
-/// past) and `asset` has to appear exactly once, by its full name.
-fn find_digest(manifest: &str, asset: &str) -> Result<[u8; 32], Refusal> {
-    let mut seen = HashSet::new();
-    let mut found = None;
+/// Every entry of `manifest`, by name. The whole list has to be well formed: a
+/// malformed or duplicated line anywhere is a refusal, not something to skip
+/// past.
+fn read_manifest(manifest: &str) -> Result<HashMap<&str, [u8; 32]>, Refusal> {
+    let mut entries = HashMap::new();
     for line in manifest.lines() {
         let (hash, name) = parse_sums_line(line).ok_or_else(|| {
             Refusal::BadManifest(format!("unrecognised line '{}'", printable(line)))
         })?;
-        if !seen.insert(name) {
+        if entries.insert(name, hash).is_some() {
             return Err(Refusal::BadManifest(format!("'{name}' is listed twice")));
         }
-        if name == asset {
-            found = Some(hash);
-        }
     }
-    found.ok_or_else(|| Refusal::NoAsset(asset.to_string()))
+    Ok(entries)
 }
 
 /// Result of asking a package manager whether it owns a path.
@@ -636,7 +649,9 @@ struct Plan {
     asset: String,
     url: String,
     sha256: [u8; 32],
-    notes: String,
+    /// What is new, as the signed list vouches for it. `None` for a release
+    /// whose list names no such text.
+    notes: Option<String>,
 }
 
 #[derive(Debug)]
@@ -659,6 +674,8 @@ enum UpdateError {
     Missing(String),
     /// The bytes match their checksum but are not an executable.
     NotABinary,
+    /// The signed list names the what's-new text, and the release has none.
+    NotesMissing,
 }
 
 impl fmt::Display for UpdateError {
@@ -676,6 +693,10 @@ impl fmt::Display for UpdateError {
             UpdateError::Refused(why) => write!(f, "{why}"),
             UpdateError::Missing(asset) => write!(f, "the release has no {asset} binary"),
             UpdateError::NotABinary => write!(f, "the downloaded file is not a Linux binary"),
+            UpdateError::NotesMissing => write!(
+                f,
+                "the signed checksum list names {NOTES_NAME}, but the release does not have it"
+            ),
         }
     }
 }
@@ -727,14 +748,87 @@ fn check(
     let sig = signed_part(SIG_NAME, MAX_SIG_BYTES)?;
     let verified = verify_release(keys, current, &version, asset, &sums, &sig)
         .map_err(UpdateError::Refused)?;
+    let notes = match &verified.notes {
+        Some(sha256) => Some(fetch_notes(net, &format!("{base}/{NOTES_NAME}"), sha256)?),
+        None => None,
+    };
 
     Ok(Checked::Available(Plan {
         version: verified.version,
         asset: asset.to_string(),
         url: format!("{base}/{asset}"),
         sha256: verified.sha256,
-        notes: release.body.unwrap_or_default(),
+        notes,
     }))
+}
+
+/// The what's-new text a signed list names: fetched only now that the list has
+/// passed, and held to the digest it gives. Whatever else it holds, it is only
+/// ever printed.
+fn fetch_notes(net: &dyn Fetch, url: &str, sha256: &[u8; 32]) -> Result<String, UpdateError> {
+    let bytes = net
+        .get(
+            url,
+            "application/octet-stream",
+            MAX_NOTES_BYTES,
+            META_TIMEOUT,
+        )
+        .map_err(|e| match e {
+            FetchError::NotFound => UpdateError::NotesMissing,
+            FetchError::Failed(why) => UpdateError::Fetch(why),
+        })?;
+    if digest::digest(&digest::SHA256, &bytes).as_ref() != sha256.as_slice() {
+        return Err(UpdateError::Refused(Refusal::NotesMismatch));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The lines to show for a signed what's-new text: the releases newer than
+/// `current` and no newer than `latest`, each a line with its version and the
+/// lines under it, with a blank line between releases. The text is a line with
+/// only a version, then what changed in it, newest release first (see
+/// `scripts/release-notes.sh`). Anything before the first version is ignored,
+/// and every line is cleaned for the terminal, though the text is signed.
+fn whats_new(text: &str, current: &str, latest: &str) -> Vec<String> {
+    let mut shown: Vec<String> = Vec::new();
+    let mut showing = false;
+    for line in text.lines().map(str::trim_end) {
+        if let Some(version) = strict_version(line) {
+            showing = is_newer(current, &version) && !is_newer(latest, &version);
+            if showing {
+                if !shown.is_empty() {
+                    shown.push(String::new());
+                }
+                shown.push(version);
+            }
+        } else if showing && !line.is_empty() {
+            shown.push(sanitize_line(line));
+        }
+    }
+    shown
+}
+
+/// The lines of what's new that `plan` has for someone running `current`.
+fn news_for(plan: &Plan, current: &str) -> Vec<String> {
+    whats_new(plan.notes.as_deref().unwrap_or(""), current, &plan.version)
+}
+
+/// What is printed above the question when there is news: a heading, then the
+/// lines, with a blank line before and after. Nothing when there is none.
+fn news_block(news: &[String]) -> Vec<String> {
+    if news.is_empty() {
+        return Vec::new();
+    }
+    let mut block = vec![String::new(), format!("  {}", "What's new:".bold())];
+    block.extend(news.iter().map(|line| {
+        if line.is_empty() {
+            String::new()
+        } else {
+            format!("  {line}")
+        }
+    }));
+    block.push(String::new());
+    block
 }
 
 /// Download the binary a vetted [`Plan`] names and hold it to the signed digest.
@@ -1100,17 +1194,10 @@ pub fn run(yes: bool) -> i32 {
         "→".dimmed(),
         plan.version.green().bold()
     ));
-    let notes = plan.notes.trim();
-    if !notes.is_empty() && !utils::is_quiet() {
-        utils::plain("");
-        utils::plain(&format!(
-            "  {}",
-            "Release notes, as published on GitHub (not covered by the signature):".dimmed()
-        ));
-        for line in notes.lines() {
-            utils::plain(&format!("  {}", sanitize_line(line)));
+    if !utils::is_quiet() {
+        for line in news_block(&news_for(&plan, current)) {
+            utils::plain(&line);
         }
-        utils::plain("");
     }
 
     if !yes && !utils::confirm(&format!("Upgrade to {}? [y/N]:", plan.version)) {
@@ -1224,15 +1311,16 @@ mod tests {
 
     // ── fixtures ────────────────────────────────────
     //
-    // Made with the real minisign 0.12 and two throwaway key pairs whose secret
+    // Made with the real minisign and three throwaway key pairs whose secret
     // halves were thrown away; nothing here is the project's signing key. The
     // recipe, so they can be remade:
     //
-    //   minisign -G -W -p k1.pub -s k1.key        (and k2 the same way)
+    //   minisign -G -W -p k1.pub -s k1.key        (and k2, k3 the same way)
     //   minisign -S -s k1.key -m SHA256SUMS -x ok.minisig -t "oxiclean 9.9.9"
     //
     // plus the variants named below (-s k2.key; -t "oxiclean 1.0.0"; no -t;
-    // -l for the legacy format; -t "someotherthing 9.9.9").
+    // -l for the legacy format; -t "someotherthing 9.9.9"). The third key signs
+    // the list that also names the what's-new text.
 
     const KEY_1: &str = "RWRJ3l7OuTBzObL1FJNJU+DHlwUL2qvlR9KRuplfrCo3thbGI8KauTW2";
     const KEY_2: &str = "RWRrVhhG9nDJAc1h9tl9EqX1gC4MpsqySajOInrQRN9xD8vmLf0bpcS3";
@@ -1281,6 +1369,39 @@ vgdgFaE6aTUaD8557FibrNE9ncz5lw3AcafhrC8iWzOgsF8xEMt0DCDo2JJc0w8EMN5cFxMhD4CSEdnP
 RURJ3l7OuTBzOYe2gU568gs3Z2mbiG3MAYVHos4xoiQ+gCcBk4mlPDTebl11djcAB2/TZTPv400YRQ/bbPkR3DfK3ekODA9MGAU=\n\
 trusted comment: someotherthing 9.9.9\n\
 QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV8c3pCQ==\n";
+
+    /// A third key, for the list that also names the what's-new text.
+    const KEY_3: &str = "RWRxKdf59kLbpKWvu9r7tTghzi8bxeG3dnc+qaomB2VNwD4Wwx/zoNlR";
+
+    /// The what's-new text `SUMS_WITH_NOTES` pins: 9.9.9, 9.9.0 and 1.0.0.
+    const NOTES: &str = "9.9.9\n  - The newest thing.\n  - Another new thing, which wraps onto\n    a second line.\n\n9.9.0\n  - An earlier thing.\n\n1.0.0\n  - A thing from long ago.\n";
+
+    /// `SUMS` and a fifth entry, `WHATSNEW.txt`, for the digest of `NOTES`.
+    const SUMS_WITH_NOTES: &str = "f8864f1d39b0aef79d4fa8611af4d99f9d7146cfbb7241b90aa9bb9544adc7ef  oxiclean-aarch64-linux-gnu\n\
+f8864f1d39b0aef79d4fa8611af4d99f9d7146cfbb7241b90aa9bb9544adc7ef  oxiclean-aarch64-linux-musl\n\
+ad29a1323e5b75761ac1779d8d84838bac97d62dca445ebc1fd659c96a28729f  oxiclean-x86_64-linux-gnu\n\
+ad29a1323e5b75761ac1779d8d84838bac97d62dca445ebc1fd659c96a28729f  oxiclean-x86_64-linux-musl\n\
+7695e87dd56f4db739b20526cfb8e47d6c71c8b46b9996a86e6c4dd10ea539fe  WHATSNEW.txt\n";
+
+    /// Key 3, signed comment `oxiclean 9.9.9`, over `SUMS_WITH_NOTES`.
+    const SIG_WITH_NOTES: &str = "untrusted comment: signature from minisign secret key\n\
+RURxKdf59kLbpK0SbTv2/IyFo2pfEB4ltvNo+6GlA1gxTZyffV28zhMrzvI+5IkiGlzLH2OkBk2bIhmjENpZ9U75Z18HZkrREw0=\n\
+trusted comment: oxiclean 9.9.9\n\
+kCKRscM+6UU72MS9e5fVEwQN99VTe6AeiEq18zsL7Bs0YEd/hpUqEtQv/qTZr2cKM6kygF5/sYOmZfojYi72Cw==\n";
+
+    /// The digest `manifest` gives for `asset`, or why the list is refused.
+    fn find_digest(manifest: &str, asset: &str) -> Result<[u8; 32], Refusal> {
+        read_manifest(manifest)?
+            .get(asset)
+            .copied()
+            .ok_or_else(|| Refusal::NoAsset(asset.to_string()))
+    }
+
+    fn sha256_of(bytes: &[u8]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(digest::digest(&digest::SHA256, bytes).as_ref());
+        out
+    }
 
     /// 64 KiB of zeros, gzipped: 96 bytes on the wire.
     const GZIP_BOMB: &[u8] = &[
@@ -1923,7 +2044,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
     }
 
     fn api_answer(tag: &str) -> Vec<u8> {
-        serde_json::json!({ "tag_name": tag, "body": "notes" })
+        serde_json::json!({ "tag_name": tag, "body": "unsigned text from the API" })
             .to_string()
             .into_bytes()
     }
@@ -1957,7 +2078,8 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         let net = release("v9.9.9", SIG_OK);
         let plan = plan_of(vet(&net));
         assert_eq!(plan.version, "9.9.9");
-        assert_eq!(plan.notes, "notes");
+        // GitHub's own release notes are never carried, let alone shown.
+        assert_eq!(plan.notes, None);
         assert_eq!(plan.asset, ASSET);
         assert_eq!(plan.url, url("v9.9.9", ASSET));
         assert_eq!(to_hex(&plan.sha256), PAYLOAD_SHA256);
@@ -2147,7 +2269,7 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
             asset: ASSET.to_string(),
             url: url("v9.9.9", ASSET),
             sha256,
-            notes: String::new(),
+            notes: None,
         };
         let net = Canned::new().with(&plan.url, script);
         assert_eq!(acquire(&net, &plan).unwrap_err(), UpdateError::NotABinary);
@@ -2208,6 +2330,291 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
         assert!(matches!(vet(&net), Err(UpdateError::Fetch(_))));
     }
 
+    // ── what's new, signed ──
+
+    /// A release as GitHub would serve it for `tag` when its signed list also
+    /// names the what's-new text, and the text is there.
+    fn release_with_notes(tag: &str) -> Canned {
+        Canned::new()
+            .with(API, &api_answer(tag))
+            .with(&url(tag, "SHA256SUMS"), SUMS_WITH_NOTES.as_bytes())
+            .with(&url(tag, "SHA256SUMS.minisig"), SIG_WITH_NOTES.as_bytes())
+            .with(&url(tag, ASSET), PAYLOAD)
+            .with(&url(tag, "WHATSNEW.txt"), NOTES.as_bytes())
+    }
+
+    fn vet_with_notes(net: &Canned) -> Result<Checked, UpdateError> {
+        check(net, &[KEY_3], "1.8.0", ASSET, API, BASE)
+    }
+
+    #[test]
+    fn test_the_signed_list_may_name_the_whats_new_text() {
+        let verified = verify_release(
+            &[KEY_3],
+            "1.8.0",
+            "9.9.9",
+            ASSET,
+            SUMS_WITH_NOTES.as_bytes(),
+            SIG_WITH_NOTES.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            verified.notes.map(|d| to_hex(&d)),
+            Some(to_hex(&sha256_of(NOTES.as_bytes())))
+        );
+        // The binary's entry is found as before, whatever else the list names.
+        assert_eq!(to_hex(&verified.sha256), PAYLOAD_SHA256);
+        // A list without such an entry names none.
+        let plain = verify_release(
+            &[KEY_1],
+            "1.8.0",
+            "9.9.9",
+            ASSET,
+            SUMS.as_bytes(),
+            SIG_OK.as_bytes(),
+        )
+        .unwrap();
+        assert!(plain.notes.is_none());
+        // Once at most, like every other name.
+        let twice = format!(
+            "{SUMS_WITH_NOTES}{}\n",
+            SUMS_WITH_NOTES.lines().last().unwrap()
+        );
+        assert!(
+            matches!(read_manifest(&twice), Err(Refusal::BadManifest(why)) if why.contains("twice")),
+            "{twice}"
+        );
+    }
+
+    #[test]
+    fn test_a_signed_list_that_names_the_whats_new_text_brings_it_along() {
+        let net = release_with_notes("v9.9.9");
+        let plan = plan_of(vet_with_notes(&net));
+        assert_eq!(plan.version, "9.9.9");
+        assert_eq!(plan.notes.as_deref(), Some(NOTES));
+        assert_eq!(to_hex(&plan.sha256), PAYLOAD_SHA256);
+        assert_eq!(acquire(&net, &plan).unwrap(), PAYLOAD);
+        // The text is asked for once the list and signature have passed, and
+        // before the binary.
+        assert_eq!(
+            net.asked(),
+            [
+                API.to_string(),
+                url("v9.9.9", "SHA256SUMS"),
+                url("v9.9.9", "SHA256SUMS.minisig"),
+                url("v9.9.9", "WHATSNEW.txt"),
+                url("v9.9.9", ASSET),
+            ]
+        );
+        let terms = net.terms();
+        let (asked, accept, limit, within) = &terms[3];
+        assert_eq!(asked, &url("v9.9.9", "WHATSNEW.txt"));
+        assert_eq!(accept, "application/octet-stream");
+        assert_eq!((*limit, within.as_secs()), (16 << 10, 30));
+    }
+
+    #[test]
+    fn test_a_list_that_names_no_whats_new_text_asks_for_none() {
+        let net = release("v9.9.9", SIG_OK);
+        let plan = plan_of(vet(&net));
+        assert_eq!(plan.notes, None);
+        assert!(!net.asked().iter().any(|u| u.ends_with("WHATSNEW.txt")));
+    }
+
+    #[test]
+    fn test_the_whats_new_text_is_not_asked_for_before_the_list_has_passed() {
+        let asked_for_text = |net: &Canned| net.asked().iter().any(|u| u.ends_with("WHATSNEW.txt"));
+        // Signed by a key that is not trusted.
+        let net = release_with_notes("v9.9.9");
+        let r = check(&net, &[KEY_1], "1.8.0", ASSET, API, BASE);
+        assert!(
+            matches!(r, Err(UpdateError::Refused(Refusal::BadSignature(_)))),
+            "{r:?}"
+        );
+        assert!(!asked_for_text(&net));
+        // Signed for 9.9.9 but offered as 9.9.10.
+        let net = release_with_notes("v9.9.10");
+        let r = vet_with_notes(&net);
+        assert!(
+            matches!(r, Err(UpdateError::Refused(Refusal::WrongRelease { .. }))),
+            "{r:?}"
+        );
+        assert!(!asked_for_text(&net));
+        // Nothing newer than what runs.
+        let net = release_with_notes("v1.8.0");
+        assert!(matches!(vet_with_notes(&net), Ok(Checked::UpToDate)));
+        assert!(!asked_for_text(&net));
+    }
+
+    #[test]
+    fn test_the_whats_new_text_must_be_the_one_the_list_names() {
+        let tag = "v9.9.9";
+        let mut flipped = NOTES.as_bytes().to_vec();
+        flipped[10] ^= 1;
+        let mut longer = NOTES.as_bytes().to_vec();
+        longer.push(b'\n');
+        for bytes in [
+            flipped,
+            NOTES.as_bytes()[1..].to_vec(),
+            longer,
+            b"9.9.9\n  - Something else entirely.\n".to_vec(),
+            Vec::new(),
+        ] {
+            let net = Canned::new()
+                .with(API, &api_answer(tag))
+                .with(&url(tag, "SHA256SUMS"), SUMS_WITH_NOTES.as_bytes())
+                .with(&url(tag, "SHA256SUMS.minisig"), SIG_WITH_NOTES.as_bytes())
+                .with(&url(tag, "WHATSNEW.txt"), &bytes);
+            assert_eq!(
+                vet_with_notes(&net).unwrap_err(),
+                UpdateError::Refused(Refusal::NotesMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_whats_new_text_that_is_gone_or_failing_stops_the_update() {
+        let tag = "v9.9.9";
+        let base = || {
+            Canned::new()
+                .with(API, &api_answer(tag))
+                .with(&url(tag, "SHA256SUMS"), SUMS_WITH_NOTES.as_bytes())
+                .with(&url(tag, "SHA256SUMS.minisig"), SIG_WITH_NOTES.as_bytes())
+        };
+        assert_eq!(
+            vet_with_notes(&base()).unwrap_err(),
+            UpdateError::NotesMissing
+        );
+        let failing = base().failing(
+            &url(tag, "WHATSNEW.txt"),
+            FetchError::Failed("boom".to_string()),
+        );
+        assert_eq!(
+            vet_with_notes(&failing).unwrap_err(),
+            UpdateError::Fetch("boom".to_string())
+        );
+        // More than the cap is an error, not a partial text.
+        let huge = vec![b'9'; MAX_NOTES_BYTES as usize + 1];
+        let net = base().with(&url(tag, "WHATSNEW.txt"), &huge);
+        assert!(matches!(
+            vet_with_notes(&net),
+            Err(UpdateError::Fetch(why)) if why.contains("too large")
+        ));
+    }
+
+    #[test]
+    fn test_a_whats_new_text_that_is_not_utf8_is_read_as_far_as_it_goes() {
+        // A slip in signed bytes is shown with replacement characters and does
+        // not hold the update back; it is the digest that decides.
+        let bytes = b"9.9.9\n  - caf\xe9\n";
+        let at = "https://downloads.example.test/v9.9.9/WHATSNEW.txt";
+        let net = Canned::new().with(at, bytes);
+        assert_eq!(
+            fetch_notes(&net, at, &sha256_of(bytes)).unwrap(),
+            "9.9.9\n  - caf\u{fffd}\n"
+        );
+        assert_eq!(
+            fetch_notes(&net, at, &sha256_of(b"other")).unwrap_err(),
+            UpdateError::Refused(Refusal::NotesMismatch)
+        );
+    }
+
+    #[test]
+    fn test_whats_new_shows_the_releases_between_the_one_that_runs_and_the_one_offered() {
+        let newest = [
+            "9.9.9",
+            "  - The newest thing.",
+            "  - Another new thing, which wraps onto",
+            "    a second line.",
+        ];
+        let middle = ["9.9.0", "  - An earlier thing."];
+        let both: Vec<&str> = newest
+            .iter()
+            .copied()
+            .chain([""])
+            .chain(middle.iter().copied())
+            .collect();
+        assert_eq!(whats_new(NOTES, "1.8.0", "9.9.9"), both);
+        // Not the release that runs, nor any older.
+        assert_eq!(whats_new(NOTES, "9.9.0", "9.9.9"), newest);
+        assert!(whats_new(NOTES, "9.9.9", "9.9.9").is_empty());
+        // Not one newer than the release offered.
+        assert_eq!(whats_new(NOTES, "1.8.0", "9.9.0"), middle);
+        // Versions compare as numbers, not as text.
+        let text = "1.10.0\n  - ten\n\n1.9.0\n  - nine\n";
+        assert_eq!(whats_new(text, "1.9.0", "1.10.0"), ["1.10.0", "  - ten"]);
+        assert_eq!(whats_new(text, "1.8.0", "1.9.0"), ["1.9.0", "  - nine"]);
+    }
+
+    #[test]
+    fn test_whats_new_reads_only_what_it_understands() {
+        for text in ["", "\n\n", "no version anywhere\n  - a bullet\n"] {
+            assert!(whats_new(text, "1.0.0", "9.9.9").is_empty(), "{text:?}");
+        }
+        // Lines before the first version are not part of any release, and
+        // blank lines, trailing spaces and DOS line ends do not show.
+        let text = "Intro line\r\n\r\n9.9.9   \r\n  - First.  \r\n\r\n  - Second.\r\n";
+        assert_eq!(
+            whats_new(text, "1.0.0", "9.9.9"),
+            ["9.9.9", "  - First.", "  - Second."]
+        );
+        // Only a line that is exactly a version starts a release.
+        let text = "9.9.9\n  - Mentions 9.9.8 inside.\nv9.9.8\n9.9\n9.9.8.1\n09.9.8\n";
+        assert_eq!(
+            whats_new(text, "1.0.0", "9.9.9"),
+            [
+                "9.9.9",
+                "  - Mentions 9.9.8 inside.",
+                "v9.9.8",
+                "9.9",
+                "9.9.8.1",
+                "09.9.8"
+            ]
+        );
+        // Nothing the terminal would act on gets through: the escape and the
+        // direction override go, the tab becomes a space, and what followed the
+        // escape is only text.
+        let text = "9.9.9\n  - \u{1b}[2Jclear \u{202e}reversed\ttab\n";
+        let shown = whats_new(text, "1.0.0", "9.9.9");
+        assert_eq!(shown, ["9.9.9", "  - [2Jclear reversed tab"]);
+        assert!(!shown
+            .iter()
+            .any(|l| l.chars().any(utils::is_terminal_hazard)));
+    }
+
+    #[test]
+    fn test_what_is_new_is_what_the_plan_holds_for_the_version_that_runs() {
+        let plan = plan_of(vet_with_notes(&release_with_notes("v9.9.9")));
+        assert_eq!(news_for(&plan, "1.8.0"), whats_new(NOTES, "1.8.0", "9.9.9"));
+        assert_eq!(news_for(&plan, "9.9.0").len(), 4);
+        assert!(news_for(&plan, "9.9.9").is_empty());
+        // A release whose list names no text has nothing to show.
+        let plain = plan_of(vet(&release("v9.9.9", SIG_OK)));
+        assert!(news_for(&plain, "1.8.0").is_empty());
+    }
+
+    #[test]
+    fn test_the_news_is_printed_under_a_heading_with_a_blank_line_either_side() {
+        assert!(news_block(&[]).is_empty());
+        let news: Vec<String> = ["9.9.9", "  - One.", "", "9.9.0", "  - Two."]
+            .iter()
+            .map(|line| line.to_string())
+            .collect();
+        let block = news_block(&news);
+        assert_eq!(block.len(), news.len() + 3, "{block:?}");
+        // A blank line above and below, and the heading, which may carry colour.
+        assert_eq!(block[0], "");
+        assert!(block[1].starts_with("  "), "{:?}", block[1]);
+        assert!(block[1].contains("What's new:"), "{:?}", block[1]);
+        assert_eq!(block.last().unwrap(), "");
+        // Every line of news is indented two spaces; the blank line between
+        // releases stays empty, without trailing spaces.
+        assert_eq!(
+            block[2..block.len() - 1],
+            ["  9.9.9", "    - One.", "", "  9.9.0", "    - Two."]
+        );
+    }
+
     #[test]
     fn test_what_the_person_sees_for_each_failure() {
         let fetch = UpdateError::Fetch("connection refused".to_string());
@@ -2220,11 +2627,21 @@ QWB3lB28Rlqbw8YxEaH8xtlW2WEE6Z+KYzefvA3vlrrZwVuc1l4hUsI8GtC1krZdGHOIXZFzbIyUgWBV
             UpdateError::NotABinary,
             UpdateError::BadTag("nightly".to_string()),
             UpdateError::Refused(Refusal::HashMismatch),
+            UpdateError::Refused(Refusal::NotesMismatch),
+            UpdateError::NotesMissing,
         ] {
             let said = explain(&refusal, "download failed");
             assert!(said.starts_with("not updating: "), "{said}");
             assert!(!said.contains("download failed"), "{said}");
         }
+        assert_eq!(
+            explain(&UpdateError::Refused(Refusal::NotesMismatch), "x"),
+            "not updating: WHATSNEW.txt does not match its signed checksum"
+        );
+        assert_eq!(
+            explain(&UpdateError::NotesMissing, "x"),
+            "not updating: the signed checksum list names WHATSNEW.txt, but the release does not have it"
+        );
     }
 
     // ── the real HTTP layer, against a server on localhost ──

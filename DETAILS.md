@@ -297,6 +297,8 @@ already escapes its strings.
     "latest" is refused;
   - the checksum list is read only after its signature passed, in the strict
     `sha256sum` format; malformed and duplicate lines are refused;
+  - when the list names `WHATSNEW.txt`, that text is fetched next and must match
+    its digest; if it is missing or different, nothing is installed;
   - the binary matches the signed digest and is an ELF file, and only then, never
     before, is it run (cleaned environment, 10-second limit) to answer `--version`
     with exactly `oxiclean X.Y.Z`, which also proves the libc flavour matched.
@@ -305,9 +307,9 @@ already escapes its strings.
   signed is in [RELEASING.md](RELEASING.md).
 - **A strict transport.** https only, at most five redirects, a deadline per
   request, and a cap on the bytes kept for each reply: the API 1 MiB, the checksum
-  list 64 KiB, the signature 4 KiB, the binary 64 MiB. ureq's default features are
-  off (rustls only), so a reply can neither be inflated past its cap nor set
-  cookies.
+  list 64 KiB, the signature 4 KiB, the what's-new text 16 KiB, the binary 64 MiB.
+  ureq's default features are off (rustls only), so a reply can neither be inflated
+  past its cap nor set cookies.
 - **Nothing an unprivileged process could change is trusted.** The download stays
   in memory. Files we write are created exclusively (`O_EXCL`), in a private 0700
   directory or beside the target. When the target's directory is not writable, the
@@ -319,10 +321,16 @@ already escapes its strings.
 - **Atomic and ETXTBSY-safe.** A running executable cannot be opened for writing,
   so the new binary is written to a temp file *in the same directory* and
   `rename(2)`d over the target.
-- **The release notes are not signed.** They come from the GitHub API and are
-  printed with control characters removed and a label saying so. `--update --json`
-  is refused with one JSON document and exit status 2: the command asks first, and
-  reports in text.
+- **What is new is signed too.** The checksum list names `WHATSNEW.txt` like a
+  binary, so the one signature covers it. The text is made from the
+  `### Highlights` of the release's section in `CHANGELOG.md` and of the releases
+  before it (`scripts/release-notes.sh`): at most eight releases and 12 KiB of
+  plain ASCII, each release a line with its version and its bullets under it. A
+  client prints the releases newer than the one it runs, up to the one it installs,
+  with control characters removed even though the text is signed. A release whose
+  list does not name the text shows none. The notes on GitHub's release page are
+  never printed. `--update --json` is refused with one JSON document and exit
+  status 2: the command asks first, and reports in text.
 - **`install.sh` checks the same signature when `minisign` is installed.** It
   downloads `SHA256SUMS` and `SHA256SUMS.minisig` before the binary, verifies them
   against the keys written in the script (`minisign -V -H`, prehashed signatures

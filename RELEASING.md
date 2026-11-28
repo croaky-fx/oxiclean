@@ -18,13 +18,17 @@ a [minisign](https://jedisct1.github.io/minisign/) signature of that list.
 2. The signed *trusted comment* reads exactly `oxiclean X.Y.Z`, `X.Y.Z` is the
    version of the release being installed, and it is newer than the running
    version. A genuine old release replayed as "latest" is refused.
-3. The downloaded binary hashes to the digest the signed list gives for its name.
-4. Only then is it looked at as a program: it must be an ELF file, and running
+3. If the list names `WHATSNEW.txt`, the text hashes to the digest the list gives.
+   A text that is missing or different stops the update. What is printed is the
+   part newer than the running version, stripped of terminal control sequences.
+4. The downloaded binary hashes to the digest the signed list gives for its name.
+5. Only then is it looked at as a program: it must be an ELF file, and running
    it with `--version` (cleaned environment, 10-second limit) must print exactly
    `oxiclean X.Y.Z`.
 
-The release notes it shows are *not* signed. They come from the GitHub API, are
-stripped of terminal control sequences, and are labelled as unsigned.
+Clients up to 1.9.0 know nothing of `WHATSNEW.txt`. They print the notes from
+GitHub's release page, labelled as unsigned, so keep filling those in (step 6
+below).
 
 With no key in `minisign.pub`, `--update` refuses to run: a build never installs
 on faith.
@@ -133,8 +137,10 @@ the Release workflow runs the same test before building.
    `MINISIGN_KEY` if the secret key is not at `~/.minisign/oxiclean.key`.
 5. Optionally download a binary from the draft and run `--version` on a scratch
    machine.
-6. Add the release notes, which the workflow leaves empty (what a user will
-   notice, shorter than the changelog section), then publish:
+6. Add the release notes GitHub shows, which the workflow leaves empty (what a
+   user will notice, shorter than the changelog section). Clients up to 1.9.0
+   print them, labelled as unsigned; newer ones print the signed text instead.
+   Then publish:
 
    ```sh
    gh release edit vX.Y.Z --repo croaky-fx/oxiclean --notes-file notes.md
@@ -218,6 +224,8 @@ commit. A unit test fails when the two differ.
 - Clients up to and including 1.8.0 have the old updater, which checks nothing:
   they get the first signed release through it. Every update after that is
   verified.
+- Clients up to and including 1.9.0 print the notes on GitHub's release page,
+  which the signature does not cover, and never read `WHATSNEW.txt`.
 - A signature means "the maintainer vouches for these bytes", not "these bytes
   were built from this source". Comparing checksums in step 4 catches tampering
   between the build and the signing, not a compromised build.
