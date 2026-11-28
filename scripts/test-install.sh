@@ -119,7 +119,9 @@ fresh_release() {
   for a in "${assets[@]}"; do
     if [[ $a == "$asset" ]]; then cp "$bin" "$tmp/release/$a"; else printf '\177ELF pretend %s\n' "$a" >"$tmp/release/$a"; fi
   done
-  (cd "$tmp/release" && sha256sum "${assets[@]}" >SHA256SUMS)
+  # The list of a real release also names the what's-new text, which install.sh has no use for.
+  printf '%s\n  - A note.\n' "${version#oxiclean }" >"$tmp/release/WHATSNEW.txt"
+  (cd "$tmp/release" && sha256sum "${assets[@]}" WHATSNEW.txt >SHA256SUMS)
   sign "${1:-$release_key}" "${2:-$version}" "${@:3}"
 }
 # sign KEY COMMENT [minisign options]: sign the list as it is now.

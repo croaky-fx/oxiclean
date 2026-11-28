@@ -1,16 +1,17 @@
 # Releasing OxiClean
 
-A release has two halves: CI builds four binaries, and the maintainer signs
-their checksum list by hand, offline. `oxiclean --update` installs only what the
-signing key has vouched for, so a release without the second half cannot be
-installed by it. This file is the whole procedure.
+A release has two halves: CI builds four binaries and the text of what is new,
+and the maintainer signs the checksum list that names them, by hand, offline.
+`oxiclean --update` installs only what the signing key has vouched for, so a
+release without the second half cannot be installed by it. This file is the whole
+procedure.
 
 ## What a client checks
 
 Every release carries `SHA256SUMS` (a plain `sha256sum` list of the four
-binaries) and `SHA256SUMS.minisig`, a [minisign](https://jedisct1.github.io/minisign/)
-signature of that list. `oxiclean --update` goes ahead only when all of this
-holds:
+binaries and of `WHATSNEW.txt`, the text of what is new) and `SHA256SUMS.minisig`,
+a [minisign](https://jedisct1.github.io/minisign/) signature of that list.
+`oxiclean --update` goes ahead only when all of this holds:
 
 1. The signature verifies against a public key built into the running binary
    from `minisign.pub`. Prehashed signatures only; the legacy format is refused.
@@ -96,14 +97,22 @@ the Release workflow runs the same test before building.
    `Cargo.lock` follows), `pkgver` in `PKGBUILD`, and a section in
    `CHANGELOG.md` (the `[Unreleased]` section becomes the new version's). It must be
    higher than every earlier release; clients never install an equal or older
-   version.
+   version. Start the new section with `### Highlights`: a few plain bullets on
+   what a user will notice, which `oxiclean --update` shows. The format is at the
+   top of `scripts/release-notes.sh`: at most eight bullets, each starting `- `, a
+   wrapped line indented by two spaces, plain ASCII (no accents, no typographic
+   dashes). Then run `scripts/check-release.sh vX.Y.Z`. It changes nothing and lists
+   every problem it finds: versions that disagree, Highlights that are missing or
+   not in that format, entries left under `[Unreleased]`, a tag that is already
+   higher.
 2. Commit, run `cargo test --locked -- --ignored` (the two checks only a release
    runs; the second needs the network), then tag `vX.Y.Z` (exactly the `Cargo.toml`
    version) and push the tag.
-3. The *Release* workflow checks that the tag matches `Cargo.toml` and that
-   `minisign.pub` holds a key, builds the four binaries and attaches them to a
-   **draft** release. GitHub's "latest release" never includes drafts, so
-   neither `oxiclean --update` nor `install.sh` can see it yet.
+3. The *Release* workflow runs the same `scripts/check-release.sh` on the tag,
+   checks that `minisign.pub` holds a key, makes `WHATSNEW.txt` from the
+   changelog, builds the four binaries and attaches all five files to a **draft**
+   release. GitHub's "latest release" never includes drafts, so neither
+   `oxiclean --update` nor `install.sh` can see it yet.
 4. On the machine with the secret key (needs `gh`, logged in, plus `minisign`
    and `sha256sum`):
 
@@ -112,11 +121,13 @@ the Release workflow runs the same test before building.
    ```
 
    It works on a draft only and stops at once if the release is already
-   published. It downloads the four binaries (it never runs them), prints their
-   checksums and waits. Compare them with the ones the build jobs recorded in the
-   "Record the checksum" step of the workflow run, then answer `y`. No option
-   answers for you: the signature says that you compared them. It signs the list
-   as `oxiclean X.Y.Z`, verifies the result the way a client will (against
+   published. It downloads the four binaries (it never runs them) and
+   `WHATSNEW.txt`, checks that the text is in the format, prints the binaries'
+   checksums and the text, and waits. Compare the checksums with the ones the build
+   jobs recorded in the "Record the checksum" step of the workflow run, read the
+   text, then answer `y`. No option answers for you: the signature says that you
+   compared the checksums and approved the text. It signs the list as
+   `oxiclean X.Y.Z`, verifies the result the way a client will (against
    `minisign.pub`, prehashed), checks once more that the release is still a
    draft, and uploads `SHA256SUMS` and `SHA256SUMS.minisig` to it. Set
    `MINISIGN_KEY` if the secret key is not at `~/.minisign/oxiclean.key`.
@@ -164,6 +175,7 @@ You don't need oxiclean to check one:
 base=https://github.com/croaky-fx/oxiclean/releases/download/vX.Y.Z
 curl -fLO "$base/SHA256SUMS"
 curl -fLO "$base/SHA256SUMS.minisig"
+curl -fLO "$base/WHATSNEW.txt"
 curl -fLO "$base/oxiclean-x86_64-linux-gnu"
 minisign -V -H -p minisign.pub -m SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
@@ -218,6 +230,11 @@ commit. A unit test fails when the two differ.
 throwaway keys and a fake `gh`. It needs `minisign` installed, never touches the
 network or your real key, and runs in CI. The updater's own tests (`cargo test`)
 use real minisign-made signatures. Neither needs the production key.
+
+`scripts/test-release-checks.sh` runs `check-release.sh` and `release-notes.sh`
+against made-up repositories and changelogs: a release that is ready, and each way
+one can fail to be. It needs only bash and git, never touches the network, and
+runs in CI.
 
 `scripts/test-install.sh` does the same for `install.sh`: it runs the script
 against a fake `curl` and releases signed with throwaway keys, and tries the cases

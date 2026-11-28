@@ -23,17 +23,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Every tag, so that nothing already released can be higher.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Tag matches Cargo.toml
+      - name: Tag, Cargo.toml, PKGBUILD and CHANGELOG.md agree
         # The updater runs the downloaded binary with --version and insists on
         # exactly the version the signature names. A mismatch here would make
-        # every client reject this release.
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
-            exit 1
-          fi
+        # every client reject this release. The changelog also has to carry the
+        # highlights that --update shows.
+        run: scripts/check-release.sh "$GITHUB_REF_NAME"
+      - name: Make what's new
+        # The text --update shows. It goes to the draft with the binaries, and
+        # scripts/sign-release.sh puts it in the signed list.
+        run: scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > WHATSNEW.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WHATSNEW.txt
+          path: WHATSNEW.txt
       - name: minisign.pub holds a signing key
         run: cargo test --locked release_builds_must_ship_an_update_key -- --ignored
       - name: The build can verify the hosts it updates from
@@ -108,3 +114,4 @@ jobs:
             artifacts/oxiclean-x86_64-linux-musl/oxiclean-x86_64-linux-musl
             artifacts/oxiclean-aarch64-linux-gnu/oxiclean-aarch64-linux-gnu
             artifacts/oxiclean-aarch64-linux-musl/oxiclean-aarch64-linux-musl
+            artifacts/WHATSNEW.txt/WHATSNEW.txt

@@ -57,19 +57,21 @@ case $action in
     ;;
   download)
     [[ -z ${FAKE_FAIL_DOWNLOAD:-} ]] || { echo "download refused" >&2; exit 1; }
-    dir= pattern=
+    dir= patterns=()
     while (($#)); do
       case $1 in
         --dir) dir=$2; shift 2 ;;
-        --pattern) pattern=$2; shift 2 ;;
+        --pattern) patterns+=("$2"); shift 2 ;;
         --repo) shift 2 ;;
         *) shift ;;
       esac
     done
     for f in "$FAKE_RELEASE"/*; do
       [[ -e $f ]] || continue
-      # shellcheck disable=SC2254
-      case $(basename "$f") in $pattern) cp "$f" "$dir/" ;; esac
+      for pattern in "${patterns[@]}"; do
+        # shellcheck disable=SC2254
+        case $(basename "$f") in $pattern) cp "$f" "$dir/"; break ;; esac
+      done
     done
     ;;
   upload)
@@ -90,12 +92,14 @@ GH
 chmod +x "$tmp/bin/gh"
 
 assets=(oxiclean-x86_64-linux-gnu oxiclean-x86_64-linux-musl oxiclean-aarch64-linux-gnu oxiclean-aarch64-linux-musl)
+# A draft as the Release workflow leaves it: four binaries and the what's-new text.
 fresh_release() {
   rm -rf "$tmp/release"
   mkdir -p "$tmp/release"
   for a in "${assets[@]}"; do
     printf '\177ELF pretend binary %s\n' "$a" >"$tmp/release/$a"
   done
+  printf '9.9.9\n  - The first thing a user will notice.\n  - The second, which wraps onto\n    another line.\n\n9.9.8\n  - An older one.\n' >"$tmp/release/WHATSNEW.txt"
 }
 
 # sign KEY PUB ARGS...: run the script; stdin is whatever the caller redirects.
@@ -128,7 +132,15 @@ fi
 [[ "$(uploaded)" == "SHA256SUMS SHA256SUMS.minisig " ]] && pass "uploads the list and its signature, nothing else" ||
   fail "uploads the list and its signature, nothing else (got: $(uploaded))"
 check "the list matches the binaries" bash -c "cd '$tmp/release' && sha256sum -c --strict '$tmp/uploaded/SHA256SUMS'"
-[[ $(wc -l <"$tmp/uploaded/SHA256SUMS") -eq 4 ]] && pass "the list has exactly four entries" || fail "the list has exactly four entries"
+[[ $(wc -l <"$tmp/uploaded/SHA256SUMS") -eq 5 ]] && pass "the list has exactly five entries: four binaries and the notes" || fail "the list has exactly five entries: four binaries and the notes"
+[[ $(tail -n 1 "$tmp/uploaded/SHA256SUMS") == "$(cd "$tmp/release" && sha256sum WHATSNEW.txt)" ]] && pass "the last entry is the what's-new text" || fail "the last entry is the what's-new text"
+grep -q 'The first thing a user will notice' "$tmp/out" && pass "shows the text it is signing before it asks" || fail "shows the text it is signing before it asks"
+# (The question itself is not printed when nobody is typing, so the end of the run is the marker.)
+shown=$(grep -n 'The first thing' "$tmp/out" | cut -d: -f1)
+announced=$(grep -n 'is in it too' "$tmp/out" | cut -d: -f1)
+signed_at=$(grep -n 'Signed and uploaded' "$tmp/out" | cut -d: -f1)
+[[ -n $shown && -n $announced && -n $signed_at && $shown -gt $announced && $shown -lt $signed_at ]] &&
+  pass "shows it after the checksums and before anything is uploaded" || fail "shows it after the checksums and before anything is uploaded"
 comment=$(minisign -V -H -Q -p "$release_pub" -m "$tmp/uploaded/SHA256SUMS" -x "$tmp/uploaded/SHA256SUMS.minisig" 2>/dev/null || true)
 [[ $comment == "oxiclean 9.9.9" ]] && pass "the signature verifies and names the release" ||
   fail "the signature verifies and names the release (got: '$comment')"
@@ -183,7 +195,35 @@ fresh_release
 printf 'extra\n' >"$tmp/release/oxiclean-extra"
 printf 'stale\n' >"$tmp/release/SHA256SUMS"
 if sign_y "$release_key" "$release_pub" v9.9.9 >/dev/null 2>&1; then pass "ignores extra assets and a stale list"; else fail "ignores extra assets and a stale list"; fi
-grep -q "extra\|stale" "$tmp/uploaded/SHA256SUMS" && fail "signs only the four binaries" || pass "signs only the four binaries"
+grep -q "extra\|stale" "$tmp/uploaded/SHA256SUMS" && fail "signs only the four binaries and the notes" || pass "signs only the four binaries and the notes"
+
+# ── the what's-new text ──
+fresh_release
+rm "$tmp/release/WHATSNEW.txt"
+if sign_y "$release_key" "$release_pub" v9.9.9 >"$tmp/out" 2>&1; then fail "refuses a draft with no what's-new text"; else pass "refuses a draft with no what's-new text"; fi
+grep -q "the draft has no WHATSNEW.txt" "$tmp/out" && pass "names the missing text" || fail "names the missing text"
+nothing_uploaded && pass "uploads nothing then" || fail "uploads nothing then"
+
+fresh_release
+: >"$tmp/release/WHATSNEW.txt"
+if sign_y "$release_key" "$release_pub" v9.9.9 >"$tmp/out" 2>&1; then fail "refuses an empty what's-new text"; else pass "refuses an empty what's-new text"; fi
+nothing_uploaded && pass "uploads nothing for an empty text" || fail "uploads nothing for an empty text"
+
+fresh_release
+printf '9.9.8\n  - Made for the release before.\n' >"$tmp/release/WHATSNEW.txt"
+if sign_y "$release_key" "$release_pub" v9.9.9 >"$tmp/out" 2>&1; then fail "refuses a text made for another release"; else pass "refuses a text made for another release"; fi
+grep -q "starts with 9.9.8, not with 9.9.9" "$tmp/out" && pass "says which release the text is for" || fail "says which release the text is for"
+nothing_uploaded && pass "uploads nothing for a text of another release" || fail "uploads nothing for a text of another release"
+
+fresh_release
+printf '9.9.9\n  - Clears the screen: \033[2J\n' >"$tmp/release/WHATSNEW.txt"
+if sign_y "$release_key" "$release_pub" v9.9.9 >"$tmp/out" 2>&1; then fail "refuses a text with an escape sequence"; else pass "refuses a text with an escape sequence"; fi
+nothing_uploaded && pass "uploads nothing for a text with an escape sequence" || fail "uploads nothing for a text with an escape sequence"
+grep -q $'\033' "$tmp/out" && fail "does not print the escape sequence" || pass "does not print the escape sequence"
+
+fresh_release
+printf '9.9.9\n  - No final newline.' >"$tmp/release/WHATSNEW.txt"
+if sign_y "$release_key" "$release_pub" v9.9.9 >/dev/null 2>&1; then fail "refuses a text that is cut short"; else pass "refuses a text that is cut short"; fi
 
 # ── tags ──
 fresh_release

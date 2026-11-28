@@ -4,8 +4,9 @@
 #
 #   scripts/sign-release.sh vX.Y.Z
 #
-# Downloads the four binaries the Release workflow attached to the draft, writes
-# their SHA256SUMS, signs it with the offline release key, checks the signature
+# Downloads the four binaries and WHATSNEW.txt (the text `oxiclean --update`
+# shows) that the Release workflow attached to the draft, writes their
+# SHA256SUMS, signs it with the offline release key, checks the signature
 # against minisign.pub, and uploads SHA256SUMS and SHA256SUMS.minisig to the
 # draft. Publishing is a separate, deliberate step. No downloaded binary is ever
 # run: the machine holding the signing key has no business executing them.
@@ -18,7 +19,8 @@
 # It always asks, and no option skips the question. The signature says "these
 # are the files I approve", and the question is the one point where the
 # checksums the build jobs recorded get compared with the ones that reached
-# this machine.
+# this machine, and where the text everyone who updates will read is in front
+# of you.
 #
 # Environment:
 #   MINISIGN_KEY   secret key file          (default: ~/.minisign/oxiclean.key)
@@ -37,6 +39,9 @@ assets=(
   oxiclean-aarch64-linux-gnu
   oxiclean-aarch64-linux-musl
 )
+# What `oxiclean --update` shows as new. The workflow makes it from CHANGELOG.md
+# (scripts/release-notes.sh); it is signed like a binary, by its place in the list.
+notes=WHATSNEW.txt
 
 die() {
   echo "sign-release: $*" >&2
@@ -85,7 +90,7 @@ draft || die "$tag is already published. A published release is final: its files
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-gh release download "$tag" --repo "$repo" --dir "$work" --pattern 'oxiclean-*' ||
+gh release download "$tag" --repo "$repo" --dir "$work" --pattern 'oxiclean-*' --pattern "$notes" ||
   die "could not download the assets of $tag from $repo"
 
 for asset in "${assets[@]}"; do
@@ -94,12 +99,20 @@ for asset in "${assets[@]}"; do
   [[ $magic == 7f454c46 ]] || die "$asset is not an ELF file"
 done
 
-(cd "$work" && sha256sum "${assets[@]}" >SHA256SUMS)
+[[ -s $work/$notes ]] || die "the draft has no $notes (the Release workflow makes it from CHANGELOG.md)"
+"$root/scripts/release-notes.sh" --check "$version" "$work/$notes" ||
+  die "$notes is not a what's-new text for $version"
+
+(cd "$work" && sha256sum "${assets[@]}" "$notes" >SHA256SUMS)
 echo
 cat "$work/SHA256SUMS"
 echo
-echo "Compare these with the \"Record the checksum\" step of each build job in the"
-echo "Actions run for $tag before signing: the signature vouches for exactly this list."
+echo "Compare the binaries' checksums with the \"Record the checksum\" step of each build"
+echo "job in the Actions run for $tag before signing: the signature vouches for exactly"
+echo "this list. $notes is in it too, and this is what it says:"
+echo
+sed 's/^/    /' "$work/$notes"
+echo
 read -r -p "Sign it as 'oxiclean $version'? [y/N] " answer || answer=
 [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || die "not signed"
 

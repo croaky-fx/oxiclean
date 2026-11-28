@@ -44,6 +44,8 @@ jobs:
           sudo apt-get install -y -qq minisign
       - name: Release signing script
         run: scripts/test-sign-release.sh
+      - name: Release checks and what's-new text
+        run: scripts/test-release-checks.sh
       # Runs the debug binary built above: it is what the fake release serves.
       - name: Installer
         run: scripts/test-install.sh

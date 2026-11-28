@@ -25,6 +25,16 @@
   waited for data, so a server that kept sending could outlast it. It is now checked
   before every read.
 
+### Internal
+- **A release is checked before it is built and again before it is signed.** The
+  Release workflow runs `scripts/check-release.sh` on the tag: `Cargo.toml`,
+  `Cargo.lock`, `PKGBUILD` and the changelog must all name the version, nothing may
+  be left under `[Unreleased]`, no higher tag may exist, and the new section needs
+  a `### Highlights` list. The what's-new text is made from those lists
+  (`scripts/release-notes.sh`), and `scripts/sign-release.sh` checks it, shows it and
+  signs it together with the binaries. `scripts/test-release-checks.sh` covers both
+  scripts, and CI runs it.
+
 ## [1.9.0] - 2026-11-05
 
 ### Security
