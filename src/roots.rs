@@ -18,8 +18,12 @@
 //! directory it lets through deserves to be emptied is for the caller to settle,
 //! by asking.
 //!
-//! It does not defend against another local user swapping directories underneath
-//! a run: the checks are only as strong as the directory's own permissions.
+//! A check is a look at one moment. It does not defend against another local
+//! user who can write to a directory on the way to the root and swaps it in the
+//! instant between the look and the deletion: the checks are only as strong as
+//! the directories' own permissions. What it can do is keep that to an instant.
+//! A caller that has to wait in between, for an answer or for a measurement,
+//! keeps what [`vet`] returns and asks [`Vetted::unchanged`] before it deletes.
 
 use std::fs;
 use std::io;
@@ -227,10 +231,40 @@ fn real_or_lexical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// A directory [`vet`] let through, and which directory that was.
+///
+/// A check is a look at one moment. Where something can happen between the look
+/// and the deletion that follows (a person being asked a question, a tree being
+/// measured on a slow disk), the caller keeps this and asks [`Vetted::unchanged`]
+/// at the last moment. The path is the resolved one, so it holds no link, and the
+/// device and inode are the directory's own: a directory renamed away and another
+/// put in its place, or a link in the way, is not it any more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vetted {
+    /// The canonical path, with every symlink resolved.
+    pub path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl Vetted {
+    /// Whether the path still leads to the directory that was vetted.
+    pub fn unchanged(&self) -> bool {
+        fs::symlink_metadata(&self.path)
+            .is_ok_and(|md| md.is_dir() && md.dev() == self.dev && md.ino() == self.ino)
+    }
+}
+
 /// Decide whether `candidate` may be emptied. On success returns its canonical
 /// path (symlinks resolved), which is the directory that really gets emptied;
 /// callers keep the path they were given for display and for matching against
-/// other lexical paths.
+/// other lexical paths. See [`vet`] for what it checks, and for what to keep
+/// when a deletion comes some time after the question.
+pub fn check(ctx: &Context, candidate: &Path, source: Source) -> Result<PathBuf, Reject> {
+    vet(ctx, candidate, source).map(|vetted| vetted.path)
+}
+
+/// [`check`], keeping which directory it was that passed.
 ///
 /// Every rule applies to the resolved path, so a symlink cannot launder a
 /// forbidden target. The rules are, in order:
@@ -243,7 +277,7 @@ fn real_or_lexical(path: &Path) -> PathBuf {
 ///    not the place itself);
 /// 5. for [`Source::Env`] only: owned by the user running oxiclean, and writable
 ///    by nobody else.
-pub fn check(ctx: &Context, candidate: &Path, source: Source) -> Result<PathBuf, Reject> {
+pub fn vet(ctx: &Context, candidate: &Path, source: Source) -> Result<Vetted, Reject> {
     if !candidate.is_absolute() {
         return Err(refuse("it is not an absolute path"));
     }
@@ -266,7 +300,11 @@ pub fn check(ctx: &Context, candidate: &Path, source: Source) -> Result<PathBuf,
             return Err(refuse(why));
         }
     }
-    Ok(root)
+    Ok(Vetted {
+        path: root,
+        dev: md.dev(),
+        ino: md.ino(),
+    })
 }
 
 /// Rules 2 to 4: places that can never be a cache root, whoever asks.
@@ -444,6 +482,23 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_cannot_be_followed_is_refused_not_called_missing() {
+        // Missing says there is nothing to clean. A link that leads back to
+        // itself is not that: something is there, and it has to be said.
+        let d = TestDir::new("loop");
+        let c = context(Some(&d), Some(owner_of(&d)));
+        let (a, b) = (d.join("a"), d.join("b"));
+        symlink(&b, &a).unwrap();
+        symlink(&a, &b).unwrap();
+        for source in ALL {
+            assert!(
+                why(check(&c, &a, source)).contains("cannot be resolved"),
+                "via {source:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_file_is_not_a_root() {
         let d = TestDir::new("file");
         let c = context(None, Some(owner_of(&d)));
@@ -576,6 +631,68 @@ mod tests {
         let c = context(Some(&home), Some(owner_of(&d)));
         for source in ALL {
             assert_eq!(check(&c, &home.join(".cache"), source), Ok(target.clone()));
+        }
+    }
+
+    // ── which directory it was ──────────────────────────
+
+    #[test]
+    fn a_vetted_directory_knows_when_it_is_not_the_one_that_passed() {
+        let d = TestDir::new("vetted");
+        let home = mkdir(d.join("home"));
+        let cache = mkdir(d.join("data/cache"));
+        symlink(&cache, home.join(".cache")).unwrap();
+        let c = context(Some(&home), Some(owner_of(&d)));
+
+        let vetted = vet(&c, &home.join(".cache"), Source::Home).unwrap();
+        assert_eq!(vetted.path, cache);
+        assert!(vetted.unchanged());
+        // What is put into it, or taken out, does not make it another directory.
+        fs::write(cache.join("file"), "x").unwrap();
+        assert!(vetted.unchanged());
+        fs::remove_file(cache.join("file")).unwrap();
+        assert!(vetted.unchanged());
+
+        // Renamed away, the path leads nowhere; with another directory put in its
+        // place, it leads to one that was never looked at.
+        fs::rename(&cache, d.join("data/old")).unwrap();
+        assert!(!vetted.unchanged());
+        mkdir(&cache);
+        assert!(!vetted.unchanged());
+    }
+
+    #[test]
+    fn a_link_put_in_the_place_of_a_vetted_directory_is_not_it() {
+        let d = TestDir::new("vetted-link");
+        let home = mkdir(d.join("home"));
+        let cache = mkdir(d.join("cache"));
+        let c = context(Some(&home), Some(owner_of(&d)));
+        let vetted = vet(&c, &cache, Source::Env).unwrap();
+        assert!(vetted.unchanged());
+        // The link leads to a directory that exists, and to the home directory,
+        // which could never have passed.
+        for target in [mkdir(d.join("elsewhere")), home.clone()] {
+            fs::remove_dir(&cache).ok();
+            fs::remove_file(&cache).ok();
+            symlink(&target, &cache).unwrap();
+            assert!(!vetted.unchanged(), "a link to {target:?}");
+        }
+    }
+
+    #[test]
+    fn vet_refuses_what_check_refuses_and_check_answers_with_its_path() {
+        let d = TestDir::new("vet-refused");
+        let home = mkdir(d.join("home"));
+        let c = context(Some(&home), Some(owner_of(&d)));
+        for source in ALL {
+            assert!(matches!(vet(&c, &home, source), Err(Reject::Unsafe(_))));
+            assert!(matches!(
+                vet(&c, &d.join("nope"), source),
+                Err(Reject::Missing)
+            ));
+            let ok = mkdir(d.join("fine"));
+            assert_eq!(vet(&c, &ok, source).unwrap().path, ok);
+            assert_eq!(check(&c, &ok, source), Ok(ok));
         }
     }
 
@@ -911,5 +1028,18 @@ mod tests {
         // Both names given: each appears once.
         let list = with_real_paths(&[link.to_str().unwrap(), real.to_str().unwrap()]);
         assert_eq!(list.len(), 2, "no duplicates: {list:?}");
+    }
+
+    #[test]
+    fn two_links_to_one_place_list_it_once() {
+        // `/lib` and `/lib64` both lead to `/usr/lib` on Arch.
+        let d = TestDir::new("twolinks");
+        let real = mkdir(d.join("usr-lib"));
+        let (one, two) = (d.join("lib"), d.join("lib64"));
+        symlink(&real, &one).unwrap();
+        symlink(&real, &two).unwrap();
+        let list = with_real_paths(&[one.to_str().unwrap(), two.to_str().unwrap()]);
+        assert_eq!(list.len(), 3, "{list:?}");
+        assert!([&real, &one, &two].iter().all(|p| list.contains(p)));
     }
 }

@@ -10,6 +10,12 @@
   signed. Without `minisign` it says so and installs as before; with
   `OXICLEAN_VERIFY=require` it stops instead. The key comes with the script, so
   the check covers the release files, not the script itself.
+- **`--cache` and Gentoo's `DISTDIR` check that they are emptying the directory
+  they checked.** Both wait between the check and the removal, while a large cache
+  is measured or a question is answered, and a directory on the path to the cache
+  could be swapped for another in that time. The directory that passed is now
+  remembered, and if the path leads somewhere else by the time the first entry would
+  go, nothing is removed and the run says so.
 
 ### Changed
 - **`--update` shows what is new from a text the signature covers.** Each release

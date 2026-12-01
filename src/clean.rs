@@ -447,8 +447,8 @@ fn distfiles_without_eclean(
 ) -> Vec<Verdict> {
     use roots::{Reject, Source};
 
-    let dir = match roots::check(ctx, distdir, Source::System) {
-        Ok(dir) => dir,
+    let vetted = match roots::vet(ctx, distdir, Source::System) {
+        Ok(vetted) => vetted,
         Err(Reject::Missing) => {
             return vec![skipped(&format!(
                 "No distfiles directory ({}) — nothing to clean",
@@ -462,9 +462,18 @@ fn distfiles_without_eclean(
             ))];
         }
     };
-    if !may(dir.as_path()) {
+    let dir = vetted.path.as_path();
+    if !may(dir) {
         return vec![skipped(&format!(
             "Distfiles in {} left alone — without eclean they could only all go, which --deep does",
+            dir.display()
+        ))];
+    }
+    // The question waits as long as the person likes. What goes is the directory
+    // that was looked at, and not whatever the name leads to by now.
+    if !vetted.unchanged() {
+        return vec![failed(&format!(
+            "{} is no longer the directory that was checked, so it was left alone",
             dir.display()
         ))];
     }
@@ -813,18 +822,26 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
 
     // What is mounted inside the cache is not part of it, and the kernel lists
     // mounts by their real paths: the cache is looked at by its real path too
-    // (`/home` is `/var/home` on Fedora Silverblue).
-    let real_cache = match std::fs::canonicalize(&cache) {
-        Ok(real) => real,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+    // (`/home` is `/var/home` on Fedora Silverblue). That path is the one a check
+    // has just let through, so that what is listed and emptied is the directory
+    // that passed, and not whatever the name leads to a moment later.
+    let source = if relocated {
+        roots::Source::Env
+    } else {
+        roots::Source::Home
+    };
+    let vetted = match roots::vet(&roots::Context::from_env(), &cache, source) {
+        Ok(vetted) => vetted,
+        Err(roots::Reject::Missing) => {
             utils::info("No cache directory found");
             return 0;
         }
-        Err(why) => {
-            utils::error(&format!("Cannot read {}: {why}", cache.display()));
+        Err(roots::Reject::Unsafe(why)) => {
+            utils::error(&format!("Refusing to clean {} — {why}", cache.display()));
             return 0;
         }
     };
+    let real_cache = vetted.path.as_path();
     let mounts = match Mounts::read() {
         Ok(mounts) => mounts,
         Err(why) => {
@@ -844,7 +861,7 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
     // commands. A blanket wipe here would silently destroy a 40 GB model
     // download, or the unsaved edits of a session that crashed.
     let protected = protected_cache_names(&cache, helpers, aur_running);
-    let (to_clean, skipped) = partition_cache_entries(&real_cache, &protected);
+    let (to_clean, skipped) = partition_cache_entries(real_cache, &protected);
 
     // Only announce the skip when a dev-tool cache was actually spared, and
     // point the user at the flag that *can* clean it. Model caches (HuggingFace,
@@ -909,16 +926,39 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
     }
 
     let mark = utils::failure_count();
-    let mut emptied = utils::Emptied::default();
-    for (path, size, is_dir) in &sized {
-        emptied.add(path, *size, utils::remove_entry(path, *is_dir, &mounts));
-    }
+    let Some(emptied) = remove_chosen(&vetted, &sized, &mounts) else {
+        utils::error(&format!(
+            "{} is no longer the directory that was checked, so it was left alone",
+            cache.display()
+        ));
+        return 0;
+    };
     emptied.mention_left();
     if let Some(complaint) = emptied.complaint(&cache) {
         utils::error(&complaint);
     }
     utils::say_freed(emptied.freed, mark);
     emptied.freed
+}
+
+/// Remove the entries chosen from a cache, but only while the cache is still the
+/// directory that was vetted. Measuring it took as long as the disk needed, and a
+/// question waits as long as the person likes; a directory renamed away in that
+/// time, with a link or another directory put in its place, is not to be emptied.
+/// `None` if that happened, and nothing was removed.
+fn remove_chosen(
+    vetted: &roots::Vetted,
+    chosen: &[(PathBuf, u64, bool)],
+    mounts: &Mounts,
+) -> Option<utils::Emptied> {
+    if !vetted.unchanged() {
+        return None;
+    }
+    let mut emptied = utils::Emptied::default();
+    for (path, size, is_dir) in chosen {
+        emptied.add(path, *size, utils::remove_entry(path, *is_dir, mounts));
+    }
+    Some(emptied)
 }
 
 pub fn pkg_cache(
@@ -4223,5 +4263,100 @@ odd-notes          1.0           8      latest/stable    pub           redisable
         assert!(question.contains("eclean"), "{question}");
         assert!(question.contains("fetched by hand"), "{question}");
         assert!(question.ends_with("[y/N]:"), "{question}");
+    }
+
+    #[test]
+    fn test_distfiles_are_left_alone_when_the_directory_is_replaced_while_asking() {
+        use std::os::unix::fs::symlink;
+        // The answer is yes, but it takes a while. In the meantime the directory
+        // is moved away and a directory, or a link to one, is put in its place.
+        for replacement in ["directory", "link"] {
+            let base = TestDir::new(&format!("distfiles-replaced-{replacement}"));
+            let distfiles = base.join("distfiles");
+            std::fs::create_dir_all(&distfiles).unwrap();
+            let elsewhere = base.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            let verdicts = distfiles_without_eclean(
+                &bare_machine(),
+                &distfiles,
+                |dir| {
+                    std::fs::rename(dir, base.join("moved")).unwrap();
+                    if replacement == "link" {
+                        symlink(&elsewhere, dir).unwrap();
+                    } else {
+                        std::fs::create_dir(dir).unwrap();
+                    }
+                    true
+                },
+                |_| panic!("swept a directory that is not the one that was checked"),
+            );
+            match verdicts.as_slice() {
+                [Verdict::Failed(said)] => {
+                    assert!(
+                        said.contains("no longer the directory that was checked"),
+                        "{said}"
+                    );
+                    assert!(said.contains(&distfiles.display().to_string()), "{said}");
+                }
+                other => panic!("{replacement}: {other:?}"),
+            }
+        }
+    }
+
+    // ── What is chosen from a cache goes only while it is the vetted directory ──
+
+    #[test]
+    fn test_the_chosen_entries_go_while_the_cache_is_the_directory_that_was_vetted() {
+        let base = TestDir::new("chosen-yes");
+        let home = base.join("home");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(cache.join("a")).unwrap();
+        std::fs::write(cache.join("a/file"), "data").unwrap();
+        std::fs::write(cache.join("b"), "data").unwrap();
+        std::fs::write(cache.join("kept"), "data").unwrap();
+        let vetted = roots::vet(&cache_ctx(&home), &cache, roots::Source::Env).unwrap();
+        let chosen = vec![(cache.join("a"), 4, true), (cache.join("b"), 4, false)];
+
+        let emptied = remove_chosen(&vetted, &chosen, &Mounts::default()).expect("still the same");
+        assert_eq!(emptied.freed, 8);
+        assert!(!cache.join("a").exists() && !cache.join("b").exists());
+        assert!(cache.join("kept").exists());
+    }
+
+    #[test]
+    fn test_nothing_goes_when_the_cache_is_not_the_directory_that_was_vetted() {
+        use std::os::unix::fs::symlink;
+        for replacement in ["directory", "link"] {
+            let base = TestDir::new(&format!("chosen-replaced-{replacement}"));
+            let home = base.join("home");
+            let cache = base.join("cache");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&cache).unwrap();
+            std::fs::write(cache.join("b"), "data").unwrap();
+            let vetted = roots::vet(&cache_ctx(&home), &cache, roots::Source::Env).unwrap();
+            let chosen = vec![(cache.join("b"), 4, false)];
+
+            // Moved away, and something with the same names put in its place.
+            std::fs::rename(&cache, base.join("moved")).unwrap();
+            let other = base.join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("b"), "not this one").unwrap();
+            if replacement == "link" {
+                symlink(&other, &cache).unwrap();
+            } else {
+                std::fs::rename(&other, &cache).unwrap();
+            }
+
+            assert!(
+                remove_chosen(&vetted, &chosen, &Mounts::default()).is_none(),
+                "{replacement}"
+            );
+            assert!(
+                cache.join("b").exists(),
+                "{replacement}: removed from another directory"
+            );
+            assert!(base.join("moved/b").exists(), "{replacement}");
+        }
     }
 }

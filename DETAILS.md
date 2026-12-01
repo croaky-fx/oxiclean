@@ -252,7 +252,15 @@ no gain.
   once. A process of the same user that can rewrite a directory *on the path to* a
   cache — not below it — between the check and the removal can redirect the removal
   elsewhere: the exposure `rm -r` has for the path it is given. Below the start path
-  nothing is followed. oxiclean does not anchor the whole path with `openat` as
+  nothing is followed. Two steps wait between the check and the removal: `--cache`
+  measures what it will remove, which takes as long as the disk needs, and asks
+  first when `XDG_CACHE_HOME` moved the cache, and Gentoo's `DISTDIR` is cleared
+  after a question. Both keep which directory passed the check (its device and
+  inode, `roots::Vetted`) and look again just before the first entry goes: a path
+  that by then leads to another directory, or to a link, is left alone and said so.
+  That leaves the time between that last look and the removal, which `rm -r` has
+  too. The roots that the environment names for `--dev` are checked again when they
+  are cleaned. oxiclean does not anchor the whole path with `openat` as
   coreutils does, for four reasons: a process of the same user already has that
   power; a link to a directory that is not protected is followed by design; an
   anchor would not close the follow done when the path is canonicalised; and the
@@ -539,6 +547,7 @@ regression guards:
   directory other than the one that was looked at
 - As root: no step works inside a home that is not root's, and no tool is started
   from a `PATH` entry that others can write to
+- A cache or `DISTDIR` that is replaced after it was checked is left alone
 - Escape sequences, forged lines and bidirectional overrides in a name are spelled
   out by every helper that prints
 - `--deep` removes only the Maven versions that Maven fetched, and empties Gentoo's
