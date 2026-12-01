@@ -314,8 +314,12 @@ fn main() {
 
     // Root finds the tools it runs through $PATH only where root alone can write
     // (see `utils::harden_path_for_root`), and it is done before anything looks
-    // for a tool, so that what is detected is what runs.
+    // for a tool, so that what is detected is what runs. The variables that make
+    // a program load code from somewhere the caller chose go too
+    // (`utils::drop_env_unsafe_for_root`), and before anything is started, so that
+    // nothing starts with them.
     let left_out_of_path = utils::harden_path_for_root();
+    let dropped_env = utils::drop_env_unsafe_for_root();
 
     // Self-update is a standalone mode — it ignores the cleanup flags.
     if cli.update {
@@ -374,6 +378,9 @@ fn main() {
     utils::banner(env!("CARGO_PKG_VERSION"));
     if !left_out_of_path.is_empty() {
         utils::warning(&left_out_of_path_says(&left_out_of_path));
+    }
+    if !dropped_env.is_empty() {
+        utils::warning(&dropped_env_says(&dropped_env));
     }
 
     // ── Detect everything once ──
@@ -733,6 +740,28 @@ fn left_out_of_path_says(entries: &[std::path::PathBuf]) -> String {
     )
 }
 
+/// What is said of the environment variables that root did not pass on. A few are
+/// named and the rest counted: a hostile environment can hold any number.
+fn dropped_env_says(names: &[std::ffi::OsString]) -> String {
+    const NAMED: usize = 8;
+    let named: Vec<_> = names
+        .iter()
+        .take(NAMED)
+        .map(|name| name.to_string_lossy())
+        .collect();
+    let more = names.len().saturating_sub(NAMED);
+    let rest = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "Root does not pass on environment variables that can make a tool load code \
+         from somewhere the caller chose, so these are removed for this run: {}{rest}",
+        named.join(", ")
+    )
+}
+
 /// What an operation that works in `home` says when root is not to do it there.
 fn refused_as_root_in(home: &str) -> String {
     format!(
@@ -924,6 +953,43 @@ mod tests {
             said.ends_with("so these are left out: /home/u/.local/bin, /opt/x"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn test_the_variables_root_removed_are_named_and_a_long_list_is_counted() {
+        let names: Vec<std::ffi::OsString> = ["LD_PRELOAD", "PYTHONPATH"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let said = dropped_env_says(&names);
+        assert!(
+            said.starts_with("Root does not pass on environment variables"),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("so these are removed for this run: LD_PRELOAD, PYTHONPATH"),
+            "{said}"
+        );
+
+        // Eight are named, whatever the count, and the rest are counted.
+        let many: Vec<std::ffi::OsString> = (1..=12).map(|n| format!("LD_{n:02}").into()).collect();
+        let said = dropped_env_says(&many);
+        assert!(
+            said.ends_with("LD_01, LD_02, LD_03, LD_04, LD_05, LD_06, LD_07, LD_08 and 4 more"),
+            "{said}"
+        );
+        let eight = &many[..8];
+        assert!(!dropped_env_says(eight).contains("more"));
+        let nine = &many[..9];
+        assert!(dropped_env_says(nine).ends_with("LD_08 and 1 more"));
+    }
+
+    #[test]
+    fn test_a_variable_name_that_is_not_text_is_shown_as_text() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = std::ffi::OsString::from_vec(b"LD_\xff".to_vec());
+        let said = dropped_env_says(&[odd]);
+        assert!(said.ends_with("LD_\u{fffd}"), "{said}");
     }
 
     #[test]

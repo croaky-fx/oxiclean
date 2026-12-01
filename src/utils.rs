@@ -4,6 +4,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -118,8 +119,10 @@ fn resolve_in(dirs: &[&str], cmd: &str) -> Option<String> {
 /// runs triggers, all inheriting our environment. Only `PATH` is replaced; the
 /// rest is needed (`HOME`, `XDG_CACHE_HOME`, locale).
 ///
-/// `LD_PRELOAD` needs no handling: the loader ignores it across a setuid
-/// boundary, and sudo and doas both strip it.
+/// `LD_PRELOAD` and the like need no handling here. Through `sudo` or `doas` they
+/// do not cross: the loader ignores them across a setuid boundary, and both strip
+/// them. When root is the one running there is no boundary to cross, which is why
+/// [`drop_env_unsafe_for_root`] takes them out at start-up.
 fn harden_env(cmd: &mut Command) -> &mut Command {
     cmd.env("PATH", trusted_path())
 }
@@ -151,6 +154,10 @@ pub fn trusted_path() -> String {
 /// somebody other than root can change, or one that cannot be looked at. When
 /// nothing is left the trusted directories are, not an empty `PATH`, which
 /// anything that searches it reads as the current directory.
+///
+/// This changes the environment of the process, which is sound only while no other
+/// thread reads it: `main` calls it, and [`drop_env_unsafe_for_root`], before
+/// anything is started.
 pub fn harden_path_for_root() -> Vec<PathBuf> {
     let Some(path) = env::var_os("PATH") else {
         return Vec::new();
@@ -194,6 +201,130 @@ fn harden_path_with(
     }
     let new = env::join_paths(&kept).ok()?;
     (new != path).then_some((new, left_out))
+}
+
+/// Environment variables that make a program load code, or read settings, from a
+/// place the caller chose, and that root therefore does not pass on to what it
+/// starts. A `*` at the end stands for any ending, as it does in sudo's own list.
+///
+/// Two lists decide what is here. sudo takes the first kind out of any
+/// environment it keeps (`sudo -E`, `env_keep`), and the C library ignores the
+/// second kind in a program that runs with more rights than whoever started it.
+/// Names that only mean something on another system (`DYLD_*` on macOS, `LIBPATH`
+/// on AIX) are not here, and neither is `TMPDIR`: glibc ignores it for a setuid
+/// program too, but root sets it for good reasons, a `/tmp` that is too small
+/// among them.
+///
+/// That makes it the list of what is known to be dangerous without any help from
+/// the program that reads it, and not a promise that nothing else in an
+/// environment can matter.
+const UNSAFE_ENV_FOR_ROOT: &[&str] = &[
+    // The dynamic loader and the C library: what to load, where to look for it,
+    // and how names are resolved.
+    "LD_*",
+    "GCONV_PATH",
+    "GETCONF_DIR",
+    "HOSTALIASES",
+    "LOCALDOMAIN",
+    "LOCPATH",
+    "MALLOC_TRACE",
+    "NIS_PATH",
+    "NLSPATH",
+    "PATH_LOCALE",
+    "RESOLV_HOST_CONF",
+    "RES_OPTIONS",
+    "TZDIR",
+    // Shells: files that are run on start-up, and what changes how a script is
+    // read.
+    "BASH_ENV",
+    "BASHOPTS",
+    "CDPATH",
+    "ENV",
+    "FPATH",
+    "GLOBIGNORE",
+    "IFS",
+    "NULLCMD",
+    "PS4",
+    "READNULLCMD",
+    "SHELLOPTS",
+    "TMPPREFIX",
+    "ZDOTDIR",
+    // Interpreters: where modules come from, and the options that run code.
+    "JAVA_TOOL_OPTIONS",
+    "PERL5DB",
+    "PERL5LIB",
+    "PERL5OPT",
+    "PERLIO_DEBUG",
+    "PERLLIB",
+    "PYTHONHOME",
+    "PYTHONINSPECT",
+    "PYTHONPATH",
+    "PYTHONUSERBASE",
+    "RUBYLIB",
+    "RUBYOPT",
+    // Terminal databases.
+    "TERMCAP",
+    "TERMINFO",
+    "TERMINFO_DIRS",
+    "TERMPATH",
+    // Kerberos.
+    "KRB5_CONFIG*",
+    "KRB5_KTNAME",
+];
+
+/// Whether root is not to pass on a variable with this name and value: the name
+/// is on [`UNSAFE_ENV_FOR_ROOT`], or the value begins `()`, which is how bash
+/// hands a function to the programs it starts. sudo removes those whatever they
+/// are called.
+fn is_unsafe_env_for_root(name: &OsStr, value: &OsStr) -> bool {
+    let name = name.as_bytes();
+    value.as_bytes().starts_with(b"()")
+        || UNSAFE_ENV_FOR_ROOT
+            .iter()
+            .any(|entry| match entry.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix.as_bytes()),
+                None => name == entry.as_bytes(),
+            })
+}
+
+/// Take out of `vars` what root is not to pass on, with `remove` for each name
+/// that goes, and return those names, sorted and each once. Nothing is removed
+/// unless `root` is running: anyone else's environment is theirs, and `sudo` and
+/// `doas` decide what crosses to the tools they run as root.
+fn drop_env_with(
+    root: bool,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    mut remove: impl FnMut(&OsStr),
+) -> Vec<OsString> {
+    if !root {
+        return Vec::new();
+    }
+    let mut names: Vec<OsString> = vars
+        .into_iter()
+        // A name that is empty, or has an `=` in it (one may begin with one), is
+        // not one `remove_var` takes: it panics.
+        .filter(|(name, _)| !name.is_empty() && !name.as_bytes().contains(&b'='))
+        .filter(|(name, value)| is_unsafe_env_for_root(name, value))
+        .map(|(name, _)| name)
+        .collect();
+    names.sort();
+    names.dedup();
+    for name in &names {
+        remove(name);
+    }
+    names
+}
+
+/// Cut this process's environment down, when root is running, to what can be
+/// passed on to the tools it starts, and say which names were removed.
+///
+/// What a child gets is the environment as it is when the child starts, so this is
+/// done once, in `main`, before anything is run and before there is a second
+/// thread, next to [`harden_path_for_root`]. It protects what is started from
+/// here on. It cannot take back code that `LD_PRELOAD` loaded into this process
+/// before `main` ran.
+pub fn drop_env_unsafe_for_root() -> Vec<OsString> {
+    drop_env_with(is_root(), env::vars_os(), |name| env::remove_var(name))
 }
 
 /// Run a system tool with visible output (inherits stdio).
@@ -2445,6 +2576,216 @@ mod tests {
         let (new, left_out) = harden_path_with(true, OsStr::new(""), never).unwrap();
         assert_eq!(new, OsString::from(trusted_path()));
         assert!(left_out.is_empty());
+    }
+
+    // ── Root and the environment ──
+
+    fn env_of(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect()
+    }
+
+    /// What root takes out of this environment, as text. What `remove` was asked
+    /// for has to be what is reported, once each.
+    fn dropped_for_root(pairs: &[(&str, &str)]) -> Vec<String> {
+        let mut asked = Vec::new();
+        let names = drop_env_with(true, env_of(pairs), |name| asked.push(name.to_owned()));
+        assert_eq!(
+            asked, names,
+            "every name reported is removed, and only those"
+        );
+        names
+            .into_iter()
+            .map(|name| name.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn test_root_does_not_pass_on_what_sudo_and_the_c_library_distrust() {
+        // What sudo removes from an environment it keeps, less what is for other
+        // systems, and what the C library ignores in a setuid program, less
+        // TMPDIR. Written out again here, so that a name taken off the list is
+        // noticed.
+        let distrusted = [
+            // sudo
+            "IFS",
+            "CDPATH",
+            "LOCALDOMAIN",
+            "RES_OPTIONS",
+            "HOSTALIASES",
+            "NLSPATH",
+            "PATH_LOCALE",
+            "LD_PRELOAD",
+            "KRB5_CONFIG",
+            "KRB5_CONFIG_FILE",
+            "KRB5_KTNAME",
+            "TERMINFO",
+            "TERMINFO_DIRS",
+            "TERMPATH",
+            "TERMCAP",
+            "ENV",
+            "BASH_ENV",
+            "PS4",
+            "GLOBIGNORE",
+            "BASHOPTS",
+            "SHELLOPTS",
+            "JAVA_TOOL_OPTIONS",
+            "PERLIO_DEBUG",
+            "PERLLIB",
+            "PERL5LIB",
+            "PERL5OPT",
+            "PERL5DB",
+            "FPATH",
+            "NULLCMD",
+            "READNULLCMD",
+            "ZDOTDIR",
+            "TMPPREFIX",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "PYTHONINSPECT",
+            "PYTHONUSERBASE",
+            "RUBYLIB",
+            "RUBYOPT",
+            // the C library
+            "GCONV_PATH",
+            "GETCONF_DIR",
+            "LD_AUDIT",
+            "LD_DEBUG",
+            "LD_DEBUG_OUTPUT",
+            "LD_DYNAMIC_WEAK",
+            "LD_LIBRARY_PATH",
+            "LD_ORIGIN_PATH",
+            "LD_PROFILE",
+            "LD_SHOW_AUXV",
+            "LD_USE_LOAD_BIAS",
+            "LOCPATH",
+            "MALLOC_TRACE",
+            "NIS_PATH",
+            "RESOLV_HOST_CONF",
+            "TZDIR",
+        ];
+        let vars: Vec<(&str, &str)> = distrusted.iter().map(|name| (*name, "/home/u/x")).collect();
+        let mut want = distrusted.to_vec();
+        want.sort_unstable();
+        assert_eq!(dropped_for_root(&vars), want);
+
+        // A `*` takes any ending, an empty one too.
+        assert_eq!(dropped_for_root(&[("LD_", "x")]), ["LD_"]);
+        // And the value does not matter to a name that is listed.
+        assert_eq!(dropped_for_root(&[("LD_PRELOAD", "")]), ["LD_PRELOAD"]);
+    }
+
+    #[test]
+    fn test_root_keeps_the_rest_and_a_name_is_matched_as_it_is_written() {
+        let kept = [
+            ("HOME", "/root"),
+            ("PATH", "/usr/bin"),
+            ("LANG", "C.UTF-8"),
+            ("LC_ALL", "C"),
+            ("LANGUAGE", "en"),
+            ("TERM", "xterm"),
+            ("TZ", "UTC"),
+            ("TMPDIR", "/var/tmp"),
+            ("XDG_CACHE_HOME", "/root/.cache"),
+            ("SHELL", "/bin/sh"),
+            ("USER", "root"),
+            ("SUDO_USER", "u"),
+            // Near misses. A name is the whole name, in this case, and a `*`
+            // counts only where the list has one, and at the start.
+            ("LD", "x"),
+            ("LDFLAGS", "-L/x"),
+            ("XLD_PRELOAD", "x"),
+            ("PYTHONPATHS", "x"),
+            ("pythonpath", "x"),
+            ("PYTHONUNBUFFERED", "1"),
+            ("KRB5CCNAME", "/tmp/krb5cc_0"),
+            ("KRB5_CONF", "x"),
+            ("IFS2", "x"),
+            ("ENVIRONMENT", "x"),
+            ("MYENV", "x"),
+        ];
+        assert_eq!(dropped_for_root(&kept), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_root_does_not_pass_on_a_shell_function_whatever_it_is_called() {
+        let vars = [
+            // How bash passes a function on, since 4.4, and before that.
+            ("BASH_FUNC_ls%%", "() { evil; }"),
+            ("ls", "() { evil; }"),
+            // Only a value that begins `()` is one.
+            ("ALMOST", "(x) { evil; }"),
+            ("SPACED", " () { x; }"),
+            ("INSIDE", "a() { x; }"),
+        ];
+        assert_eq!(dropped_for_root(&vars), ["BASH_FUNC_ls%%", "ls"]);
+    }
+
+    #[test]
+    fn test_nothing_is_removed_from_anyone_elses_environment() {
+        let vars = env_of(&[("LD_PRELOAD", "/home/u/evil.so"), ("PYTHONPATH", "/home/u")]);
+        let names = drop_env_with(false, vars, |name| {
+            panic!("{name:?} was removed from a user's environment")
+        });
+        assert!(names.is_empty());
+    }
+
+    #[test]
+    fn test_each_name_is_removed_and_reported_once_in_order() {
+        let vars = [
+            ("RUBYOPT", "-rx"),
+            ("HOME", "/root"),
+            ("LD_PRELOAD", "/a.so"),
+            ("LD_PRELOAD", "/b.so"),
+            ("BASH_ENV", "/x"),
+        ];
+        assert_eq!(
+            dropped_for_root(&vars),
+            ["BASH_ENV", "LD_PRELOAD", "RUBYOPT"]
+        );
+    }
+
+    #[test]
+    fn test_a_name_that_cannot_be_removed_is_not_tried() {
+        // `remove_var` panics on these. A name may begin with `=`, and the value
+        // of this one reads as a function.
+        let vars = [
+            ("=ODD", "() { :; }"),
+            ("", "() { :; }"),
+            ("LD_PRELOAD=", "x"),
+        ];
+        assert_eq!(dropped_for_root(&vars), Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_a_name_that_is_not_text_is_matched_by_its_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = OsString::from_vec(b"LD_\xff".to_vec());
+        let vars = vec![(odd.clone(), OsString::from("x"))];
+        let mut asked = Vec::new();
+        let names = drop_env_with(true, vars, |name| asked.push(name.to_owned()));
+        assert_eq!(names, std::slice::from_ref(&odd));
+        assert_eq!(asked, std::slice::from_ref(&odd));
+    }
+
+    #[test]
+    fn test_the_list_root_does_not_pass_on_is_written_so_that_it_matches() {
+        // A `*` is read only at the end of an entry; anywhere else it would be a
+        // letter that no variable has, and the entry would match nothing.
+        let mut seen = std::collections::HashSet::new();
+        for entry in UNSAFE_ENV_FOR_ROOT {
+            let name = entry.strip_suffix('*').unwrap_or(entry);
+            assert!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                "{entry}"
+            );
+            assert!(seen.insert(*entry), "{entry} is listed twice");
+        }
     }
 
     #[test]

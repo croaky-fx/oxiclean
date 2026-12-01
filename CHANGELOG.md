@@ -10,6 +10,14 @@
   signed. Without `minisign` it says so and installs as before; with
   `OXICLEAN_VERIFY=require` it stops instead. The key comes with the script, so
   the check covers the release files, not the script itself.
+- **Root no longer passes on environment variables that load code from somewhere
+  else.** `sudo` and `doas` strip `LD_PRELOAD`, `PYTHONPATH` and the like, but a root
+  that did not start that way (`su` without `-`, the root of a container, a sudoers
+  file that keeps the environment) has them from whoever set them, and every tool
+  oxiclean starts gets them in turn. When root runs it, oxiclean now removes the
+  variables that `sudo` removes and the ones the C library ignores in a setuid
+  program, once, at start-up, and names them in a warning under the banner. An
+  ordinary user's environment is left as it is.
 - **`--cache` and Gentoo's `DISTDIR` check that they are emptying the directory
   they checked.** Both wait between the check and the removal, while a large cache
   is measured or a question is answered, and a directory on the path to the cache

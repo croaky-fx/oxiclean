@@ -131,8 +131,9 @@ still in place, a hook running as root could pick up an attacker's `sed`.
 
 Only `PATH` is replaced; the rest of the environment is needed (`HOME` for
 per-user caches, `XDG_CACHE_HOME`, `DENO_DIR`, locale for readable output).
-`LD_PRELOAD` needs no handling: the dynamic loader ignores it across a setuid
-boundary, and both sudo and doas strip it — verified in a container.
+`LD_PRELOAD` needs no handling through `sudo` or `doas`: the dynamic loader
+ignores it across a setuid boundary, and both strip it — verified in a container.
+When root is the one running there is no boundary, and the next sections apply.
 
 Your own tools keep your environment. For dotnet oxiclean adds the defaults that
 keep a first command from doing more than it was asked (`DOTNET_NOLOGO`,
@@ -175,6 +176,46 @@ Each entry is looked at itself, not the directories above it, as the trusted
 directories are. A group-writable entry — a `/usr/local/bin` that is
 `2775 root:staff`, as on some Debian installs, or a prefix owned by a user — is
 left out for root and named on every run. That is deliberate.
+
+### Root and the environment
+
+`PATH` is not the only variable that makes a program run what the caller chose.
+`LD_PRELOAD` and `LD_LIBRARY_PATH` load a library into every program that starts,
+`PYTHONPATH` puts a directory first among the modules that a Python tool such as
+`dnf` or `emerge` imports, `BASH_ENV` names a file that every shell script runs
+first, and an exported shell function stands in for a command. Through `sudo` or
+`doas` they do not arrive: both strip them unless the administrator asked them not
+to. A root that did not start that way (`su` without `-`, the root of a container,
+a sudoers file that keeps the environment) has them from whoever set them.
+
+So when root is running, oxiclean removes them from its own environment, once, at
+start-up and next to the `PATH` change (`utils::drop_env_unsafe_for_root`). What it
+starts inherits what is left.
+
+- **What goes** is the names that sudo removes from an environment it keeps and the
+  names that the C library ignores in a setuid program: `LD_*`, `GCONV_PATH`,
+  `LOCPATH`, `NLSPATH`, `TZDIR` and the rest of the loader's and the library's;
+  `BASH_ENV`, `ENV`, `IFS`, `CDPATH`, `SHELLOPTS`, `PS4` and the other shell ones;
+  `PYTHONPATH`, `PYTHONHOME`, `PERL5LIB`, `PERL5OPT`, `RUBYLIB`, `RUBYOPT` and
+  `JAVA_TOOL_OPTIONS`; the terminal databases (`TERMINFO`, `TERMCAP`) and
+  `KRB5_CONFIG*`; and any variable, whatever it is called, whose value begins `()`,
+  which is how bash hands a function on. The list is `UNSAFE_ENV_FOR_ROOT`. Names
+  that mean something on another system only (`DYLD_*` on macOS) are not in it, and
+  neither is `TMPDIR`, which glibc ignores too but which root sets for good reasons.
+- **What stays** is everything else: `HOME`, `XDG_CACHE_HOME`, the locale, proxy
+  settings, what the tools of `--dev` read.
+- **What is said**, in a single warning under the banner, is the first eight names
+  and how many more there were, like the `PATH` entries. It is a warning, not a
+  failure, and `--json` stays one document. An ordinary user's environment is not
+  looked at: what crosses to the tools that run as root for them is for `sudo` and
+  `doas` to decide.
+- **What it does not do:** it protects what is started from then on, and cannot take
+  back code that `LD_PRELOAD` loaded into oxiclean itself before `main` ran. It is a
+  list of what is known to be dangerous without any help from the program that reads
+  it, not a promise that nothing else in an environment can matter.
+
+A test starts a tool of its own as root, hands the run a `PYTHONPATH` and an
+`LD_LIBRARY_PATH`, and reads what the tool was given.
 
 ### Root in a home directory that is not root's
 
@@ -546,7 +587,8 @@ regression guards:
 - A tree of read-only directories is emptied without following a link or changing a
   directory other than the one that was looked at
 - As root: no step works inside a home that is not root's, and no tool is started
-  from a `PATH` entry that others can write to
+  from a `PATH` entry that others can write to or with a variable that loads code
+  from somewhere else
 - A cache or `DISTDIR` that is replaced after it was checked is left alone
 - Escape sequences, forged lines and bidirectional overrides in a name are spelled
   out by every helper that prints

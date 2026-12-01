@@ -64,6 +64,15 @@ impl Home {
         symlink(self.path(target), path).unwrap();
     }
 
+    /// A tool of the person's own, found through the home's `PATH`: a shell
+    /// script that runs `body`.
+    fn tool(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.path(&format!(".local/bin/{name}"));
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// Whether there is anything at `rel`; a link counts, and is not followed.
     fn exists(&self, rel: &str) -> bool {
         fs::symlink_metadata(self.path(rel)).is_ok()
@@ -524,4 +533,88 @@ fn test_a_json_run_reports_what_it_removed() {
         &out,
     );
     home.assert_kept(&["Documents/thesis.txt"], &out);
+}
+
+// ── Root and the environment ──
+
+/// Whether root is running this test. Only a root run cuts its environment down,
+/// so what a tool is handed depends on who runs it.
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").is_ok_and(|md| md.uid() == 0)
+}
+
+/// Variables of the kind that make a program load code from somewhere else, with
+/// values that lead nowhere, and one that is harmless.
+fn with_hostile_variables(mut command: Command) -> Command {
+    command
+        .env("PYTHONPATH", "/nonexistent/python")
+        .env("LD_LIBRARY_PATH", "/nonexistent/lib")
+        .env("OXICLEAN_TEST_KEPT", "yes");
+    command
+}
+
+#[test]
+fn test_what_a_tool_is_handed_depends_on_whether_root_runs_it() {
+    let home = Home::new("tool_env");
+    // A pnpm that does nothing but write down the environment it was started
+    // with, and a store for it to prune.
+    home.put(".local/share/pnpm/store/v3/files/ab/cd");
+    home.tool("pnpm", r#"export -p > "$HOME/seen-env""#);
+
+    let out = with_hostile_variables(home.oxiclean(&["--dev", "--yes"]))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", report(&out));
+
+    let seen = fs::read_to_string(home.path("seen-env"))
+        .unwrap_or_else(|e| panic!("the tool was not run ({e})\n{}", report(&out)));
+    // What is harmless reaches the tool, whoever runs it.
+    assert!(seen.contains("OXICLEAN_TEST_KEPT"), "{seen}");
+    if running_as_root() {
+        assert!(
+            !seen.contains("PYTHONPATH") && !seen.contains("LD_LIBRARY_PATH"),
+            "root passed on what loads code from somewhere else:\n{seen}"
+        );
+        assert!(
+            stdout(&out).contains("so these are removed for this run: LD_LIBRARY_PATH, PYTHONPATH"),
+            "{}",
+            report(&out)
+        );
+    } else {
+        // A person's own tools keep the person's environment, and nothing is
+        // said about it.
+        assert!(
+            seen.contains("PYTHONPATH") && seen.contains("LD_LIBRARY_PATH"),
+            "{seen}"
+        );
+        assert!(
+            !stdout(&out).contains("removed for this run"),
+            "{}",
+            report(&out)
+        );
+    }
+}
+
+#[test]
+fn test_nothing_is_said_when_there_is_nothing_to_remove() {
+    let out = Home::lived_in("env_nothing").run_ok(&["--cache", "--dry-run"]);
+    assert!(
+        !stdout(&out).contains("removed for this run"),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_a_json_run_is_one_document_whatever_the_environment_held() {
+    let home = Home::lived_in("env_json");
+    let out = with_hostile_variables(home.oxiclean(&["--cache", "--dry-run", "--json"]))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", report(&out));
+    let text = stdout(&out);
+    assert_eq!(text.trim().lines().count(), 1, "{}", report(&out));
+    serde_json::from_str::<serde_json::Value>(text.trim())
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
 }
