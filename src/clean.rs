@@ -1787,11 +1787,16 @@ fn flatpak_ref_count() -> usize {
 /// survive a reboot, and without `-maxdepth 1` this ran as root over all of it,
 /// taking with it a directory called `flatpak-cache-notes` that somebody's
 /// project happened to have.
+///
+/// Only directories, which is what flatpak makes there. `/var/tmp` is open to
+/// everyone, and a file or a link with that name is somebody else's.
 fn flatpak_leftovers_args(tmp: &str) -> Vec<&str> {
     vec![
         tmp,
         "-maxdepth",
         "1",
+        "-type",
+        "d",
         "-name",
         "flatpak-cache-*",
         "-exec",
@@ -3734,7 +3739,7 @@ mod tests {
     }
 
     #[test]
-    fn test_flatpaks_leftovers_are_swept_from_the_top_of_tmp_and_not_below_it() {
+    fn test_flatpaks_leftover_directories_are_swept_from_the_top_of_tmp_and_nothing_else() {
         use std::fs;
         use std::process::Command;
         let tmp = TestDir::new("flatpak-sweep");
@@ -3743,16 +3748,16 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"x").unwrap();
         };
-        // Flatpak's own: directly in tmp, as a directory with a tree in it and
-        // as a file.
+        // Flatpak's own: a directory directly in tmp, with a tree in it.
         touch("flatpak-cache-AbC123/objects/ab/cd");
-        touch("flatpak-cache-file");
-        // Not flatpak's: the same name further down, and names that only look
-        // like it.
+        // Not flatpak's: the same name further down, names that only look like
+        // it, and what is not a directory, a file and a link to one.
         touch("project/flatpak-cache-notes/todo.txt");
         touch("project/flatpak-cache-other");
         touch("flatpak-cache");
         touch("not-flatpak-cache-x");
+        touch("flatpak-cache-file");
+        std::os::unix::fs::symlink(tmp.join("project"), tmp.join("flatpak-cache-link")).unwrap();
 
         // The real `find`, on a directory of ours instead of /var/tmp.
         let args = flatpak_leftovers_args(tmp.to_str().unwrap());
@@ -3760,15 +3765,19 @@ mod tests {
 
         assert!(status.success());
         assert!(!tmp.join("flatpak-cache-AbC123").exists());
-        assert!(!tmp.join("flatpak-cache-file").exists());
         for kept in [
             "project/flatpak-cache-notes/todo.txt",
             "project/flatpak-cache-other",
             "flatpak-cache",
             "not-flatpak-cache-x",
+            "flatpak-cache-file",
         ] {
             assert!(tmp.join(kept).exists(), "{kept} was removed");
         }
+        // The link is still a link, and what it leads to is untouched.
+        assert!(fs::symlink_metadata(tmp.join("flatpak-cache-link"))
+            .unwrap()
+            .is_symlink());
     }
 
     #[test]

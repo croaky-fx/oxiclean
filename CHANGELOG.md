@@ -47,6 +47,9 @@
   release information, 5 minutes for the binary) was only enforced while the program
   waited for data, so a server that kept sending could outlast it. It is now checked
   before every read.
+- **`--flatpak` removes only directories from the top of `/var/tmp`.** Flatpak leaves
+  `flatpak-cache-*` directories there. Anyone can create a file or a link with that
+  name in `/var/tmp`, and the sweep removed those too.
 
 ### Internal
 - **A release is checked before it is built and again before it is signed.** The
