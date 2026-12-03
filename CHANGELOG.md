@@ -50,6 +50,10 @@
 - **`--flatpak` removes only directories from the top of `/var/tmp`.** Flatpak leaves
   `flatpak-cache-*` directories there. Anyone can create a file or a link with that
   name in `/var/tmp`, and the sweep removed those too.
+- **A closed or full standard output no longer ends the run.** With
+  `oxiclean --all | head`, or output going to a log file on a full disk, the first
+  line that could not be written ended the program with a panic, before anything
+  had been cleaned. The line is now dropped and the cleaning goes on.
 
 ### Internal
 - **A release is checked before it is built and again before it is signed.** The

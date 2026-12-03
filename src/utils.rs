@@ -14,6 +14,36 @@ use crate::detect::Privilege;
 use crate::mounts::Mounts;
 
 // ═══════════════════════════════════════════════════
+//  Standard output
+// ═══════════════════════════════════════════════════
+
+/// Writes to stdout the way `print!` does, except that output that cannot be
+/// written costs the output and not the run. `print!` panics instead, so with
+/// `oxiclean --all | head`, or output going to a log file on a full disk, the run
+/// ended on its first line, before anything was cleaned. Everything is written
+/// through `out!` and `outln!`, which call this.
+pub fn write_stdout(args: std::fmt::Arguments<'_>) {
+    let _ = io::stdout().lock().write_fmt(args);
+}
+
+/// `print!` that goes on when stdout cannot be written to.
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::utils::write_stdout(format_args!($($arg)*))
+    };
+}
+
+/// `println!` that goes on when stdout cannot be written to.
+macro_rules! outln {
+    () => {
+        $crate::utils::write_stdout(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::utils::write_stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
+// ═══════════════════════════════════════════════════
 //  Command Execution
 // ═══════════════════════════════════════════════════
 
@@ -551,7 +581,7 @@ fn replay_stderr(stderr: &[u8]) {
     }
     let text = String::from_utf8_lossy(stderr);
     for line in text.lines().filter(|l| !l.trim().is_empty()).take(5) {
-        println!("      {}", shown(line).dimmed());
+        outln!("      {}", shown(line).dimmed());
     }
 }
 
@@ -876,7 +906,7 @@ fn note(msg: &str) {
     if silent() {
         return;
     }
-    println!("      {}", shown(msg).dimmed());
+    outln!("      {}", shown(msg).dimmed());
 }
 
 /// Say why a privileged command was not even started. Without this a `false`
@@ -1187,8 +1217,8 @@ pub fn acquire_sudo() -> bool {
         return true;
     }
     if !silent() {
-        println!();
-        println!(
+        outln!();
+        outln!(
             "  {}",
             format!("🔐 Requesting privileges ({})...", p.name()).yellow()
         );
@@ -1870,7 +1900,7 @@ pub fn confirm(msg: &str) -> bool {
     if silent() {
         return false;
     }
-    print!("  {} {} ", "?".cyan().bold(), shown(msg));
+    out!("  {} {} ", "?".cyan().bold(), shown(msg));
     io::stdout().flush().ok();
     let mut input = String::new();
     io::stdin().read_line(&mut input).ok();
@@ -1956,39 +1986,39 @@ pub fn banner(version: &str) {
         // but the final object may hit stdout.
         return;
     }
-    println!();
-    println!(
+    outln!();
+    outln!(
         "    {} {}  {}",
         "⚡ Oxi".cyan().bold(),
         "Clean".white().bold(),
         format!("v{}", version).dimmed()
     );
-    println!(
+    outln!(
         "    {}",
         "Fast Cross-Distribution Linux System Cleaner".white()
     );
-    println!(
+    outln!(
         "    {}",
         "──────────────────────────────────────────────"
             .cyan()
             .dimmed()
     );
-    println!();
+    outln!();
 }
 
 pub fn section(title: &str) {
     if silent() {
         return;
     }
-    println!();
-    println!("  {} {}", "━━▶".cyan().bold(), shown(title).white().bold());
+    outln!();
+    outln!("  {} {}", "━━▶".cyan().bold(), shown(title).white().bold());
 }
 
 pub fn success(msg: &str) {
     if silent() {
         return;
     }
-    println!("    {} {}", "✔".green().bold(), shown(msg));
+    outln!("    {} {}", "✔".green().bold(), shown(msg));
 }
 
 /// Whether a cleanup that freed `freed` bytes ends with a "Freed …" line.
@@ -2015,7 +2045,7 @@ pub fn warning(msg: &str) {
     if silent() {
         return;
     }
-    println!("    {} {}", "⚠".yellow().bold(), shown(msg));
+    outln!("    {} {}", "⚠".yellow().bold(), shown(msg));
 }
 
 /// What went wrong in this run, so the exit status and the `--json` report can
@@ -2083,7 +2113,7 @@ pub fn error(msg: &str) {
     if silent() {
         return;
     }
-    println!("    {} {}", "✘".red().bold(), shown(msg));
+    outln!("    {} {}", "✘".red().bold(), shown(msg));
 }
 
 /// Informational line. Suppressed by `--quiet` (noisiest lines) and by JSON
@@ -2092,7 +2122,7 @@ pub fn info(msg: &str) {
     if is_quiet() || silent() {
         return;
     }
-    println!("    {} {}", "ℹ".blue(), shown(msg));
+    outln!("    {} {}", "ℹ".blue(), shown(msg));
 }
 
 /// "Skipped" line. Suppressed by `--quiet` and JSON mode; nothing to act on.
@@ -2100,7 +2130,7 @@ pub fn skip(msg: &str) {
     if is_quiet() || silent() {
         return;
     }
-    println!("    {} {}", "⊘".dimmed(), shown(msg).dimmed());
+    outln!("    {} {}", "⊘".dimmed(), shown(msg).dimmed());
 }
 
 /// A line of report content with no marker of its own: a table row, a package
@@ -2115,7 +2145,7 @@ pub fn plain(msg: &str) {
     if silent() {
         return;
     }
-    println!("{}", shown(msg));
+    outln!("{}", shown(msg));
 }
 
 #[cfg(test)]
@@ -3713,10 +3743,50 @@ mod tests {
                 if code.starts_with("//") {
                     continue;
                 }
-                let code = code.replace("eprintln!(", "").replace("eprint!(", "");
                 assert!(
-                    !code.contains("println!(") && !code.contains("print!("),
+                    !["println!(", "print!(", "outln!(", "out!("]
+                        .iter()
+                        .any(|name| uses_macro(code, name)),
                     "{name}:{} prints straight to stdout, use the helpers in utils: {code}",
+                    number + 1
+                );
+            }
+        }
+    }
+
+    /// Whether `code` calls the macro `name` (given with its opening
+    /// parenthesis), and not another one that ends the same way: `eprintln!(`
+    /// ends like `println!(`.
+    fn uses_macro(code: &str, name: &str) -> bool {
+        code.match_indices(name)
+            .any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    }
+
+    #[test]
+    fn test_nothing_prints_with_the_macros_that_panic_on_a_closed_stdout() {
+        // `println!` and `print!` panic when stdout cannot be written to, and a
+        // run that ends on its first line has cleaned nothing. Every line goes
+        // through `outln!` and `out!`, which drop what they cannot write.
+        let sources = [
+            ("clean.rs", include_str!("clean.rs")),
+            ("detect.rs", include_str!("detect.rs")),
+            ("dev.rs", include_str!("dev.rs")),
+            ("main.rs", include_str!("main.rs")),
+            ("mounts.rs", include_str!("mounts.rs")),
+            ("roots.rs", include_str!("roots.rs")),
+            ("update.rs", include_str!("update.rs")),
+            ("utils.rs", include_str!("utils.rs")),
+        ];
+        for (name, source) in sources {
+            // What the tests print does not matter, and they come last.
+            let code = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+            for (number, line) in code.lines().enumerate() {
+                let line = line.trim_start();
+                assert!(
+                    line.starts_with("//")
+                        || !(uses_macro(line, "println!(") || uses_macro(line, "print!(")),
+                    "{name}:{} prints with a macro that panics on a closed stdout, \
+                     use outln! or out!: {line}",
                     number + 1
                 );
             }

@@ -10,7 +10,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// A home directory made for one test, and removed when the test is over.
 struct Home {
@@ -617,4 +617,57 @@ fn test_a_json_run_is_one_document_whatever_the_environment_held() {
     assert_eq!(text.trim().lines().count(), 1, "{}", report(&out));
     serde_json::from_str::<serde_json::Value>(text.trim())
         .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+}
+
+// ── Output that cannot be written ──
+
+/// A standard output that refuses everything written to it, as a closed pipe or
+/// a full disk does: every write to `/dev/full` fails.
+fn stdout_that_fails() -> Stdio {
+    Stdio::from(
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap(),
+    )
+}
+
+#[test]
+fn test_a_stdout_that_cannot_be_written_does_not_end_the_run() {
+    // The banner is the first line a run writes. A run that panicked on it had
+    // cleaned nothing.
+    let home = Home::lived_in("stdout_full");
+    let out = home
+        .oxiclean(&["--cache", "--trash", "--yes"])
+        .stdout(stdout_that_fails())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", report(&out));
+    home.assert_removed(
+        &[".cache/thumbnails", ".local/share/Trash/files/old.txt"],
+        &out,
+    );
+    home.assert_kept(&["Documents/thesis.txt"], &out);
+}
+
+#[test]
+fn test_a_json_run_and_the_refusals_keep_their_exit_status_without_a_stdout() {
+    let home = Home::lived_in("stdout_full_status");
+    for (args, status) in [
+        (vec!["--cache", "--json", "--yes"], 0),
+        (vec![], 1),
+        (vec!["--update", "--json"], 2),
+    ] {
+        let out = home
+            .oxiclean(&args)
+            .stdout(stdout_that_fails())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(status),
+            "{args:?}: {}",
+            report(&out)
+        );
+    }
 }

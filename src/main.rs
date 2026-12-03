@@ -6,6 +6,7 @@ mod roots;
 #[cfg(test)]
 mod testdir;
 mod update;
+#[macro_use]
 mod utils;
 
 use clap::{CommandFactory, Parser};
@@ -328,7 +329,7 @@ fn main() {
         // Run silently it would either do nothing or replace the binary with no
         // word to anyone, so refuse, in the same shape as every other refusal.
         if cli.json {
-            println!(
+            outln!(
                 "{}",
                 json_error("--update does not support --json: it asks first and reports in text")
             );
@@ -341,7 +342,7 @@ fn main() {
         Ok(o) => o,
         Err(msg) => {
             if cli.json {
-                println!("{}", json_error(&msg));
+                outln!("{}", json_error(&msg));
             } else {
                 utils::error(&msg);
             }
@@ -359,17 +360,17 @@ fn main() {
     if !ops.any() {
         utils::banner(env!("CARGO_PKG_VERSION"));
         if cli.json {
-            println!("{}", json_error("no operation selected"));
+            outln!("{}", json_error("no operation selected"));
         } else {
-            println!(
+            outln!(
                 "  {} No operation selected. Use {} for all, or select specific operations.",
                 "✘".red().bold(),
                 "--all".cyan()
             );
-            println!();
-            println!("  Quick start:  {} {}", "oxiclean".green(), "--all".cyan());
-            println!("  See help:     {} {}", "oxiclean".green(), "--help".cyan());
-            println!();
+            outln!();
+            outln!("  Quick start:  {} {}", "oxiclean".green(), "--all".cyan());
+            outln!("  See help:     {} {}", "oxiclean".green(), "--help".cyan());
+            outln!();
         }
         std::process::exit(1);
     }
@@ -395,12 +396,12 @@ fn main() {
     // is. `--quiet` drops the description of the machine, as `--help` says it
     // does, and keeps the warnings after it, which say what this run will do.
     if !cli.json && !cli.quiet {
-        println!(
+        outln!(
             "  {} {}",
             "System:".white().bold(),
             utils::shown(&sys.pretty_name).cyan()
         );
-        println!(
+        outln!(
             "  {} {} ({})",
             "Distro:".white().bold(),
             sys.distro.name().cyan(),
@@ -408,23 +409,23 @@ fn main() {
         );
         if !sys.aur_helpers.is_empty() {
             let names: Vec<&str> = sys.aur_helpers.iter().map(|h| h.bin).collect();
-            println!("  {} {}", "AUR:".white().bold(), names.join(", ").cyan());
+            outln!("  {} {}", "AUR:".white().bold(), names.join(", ").cyan());
         }
         if sys.has_flatpak {
-            println!("  {} {}", "Flatpak:".white().bold(), "detected ✔".green());
+            outln!("  {} {}", "Flatpak:".white().bold(), "detected ✔".green());
         }
         if sys.has_snap {
-            println!("  {} {}", "Snap:".white().bold(), "detected ✔".green());
+            outln!("  {} {}", "Snap:".white().bold(), "detected ✔".green());
         }
         if sys.has_nix && sys.distro != Distro::Nix {
             // Only mention Nix here on non-NixOS systems — on NixOS it's obvious.
-            println!("  {} {}", "Nix:".white().bold(), "detected ✔".green());
+            outln!("  {} {}", "Nix:".white().bold(), "detected ✔".green());
         }
 
         // HDD warning: cleanup on a spinning disk can take noticeably longer,
         // and `nix-store --optimise` in particular can take hours.
         if sys.disk_type == DiskType::HDD {
-            println!(
+            outln!(
                 "  {} {}",
                 "⚠".yellow().bold(),
                 "HDD detected — cleanup may take longer".yellow()
@@ -434,15 +435,15 @@ fn main() {
 
     if !cli.json {
         if cli.dry_run {
-            println!();
-            println!(
+            outln!();
+            outln!(
                 "  {}",
                 "⚠  DRY RUN MODE — no changes will be made".yellow().bold()
             );
         }
         if cli.deep {
-            println!();
-            println!(
+            outln!();
+            outln!(
                 "  {}",
                 "⚠  DEEP CLEAN MODE — aggressive cleaning enabled"
                     .red()
@@ -455,7 +456,7 @@ fn main() {
     if ops.needs_sudo() && !cli.dry_run {
         if sys.privilege == Privilege::None {
             if cli.json {
-                println!(
+                outln!(
                     "{}",
                     json_error("no privilege-escalation tool found (need root, sudo, or doas)")
                 );
@@ -470,7 +471,7 @@ fn main() {
         }
         if !utils::acquire_sudo() {
             if cli.json {
-                println!("{}", json_error("failed to acquire privileges"));
+                outln!("{}", json_error("failed to acquire privileges"));
             } else {
                 utils::error("Failed to acquire privileges. Exiting.");
             }
@@ -594,7 +595,7 @@ fn main() {
     let elapsed = timer.elapsed();
     let failures = utils::failure_count();
     if cli.json {
-        println!(
+        outln!(
             "{}",
             json_report(
                 sys.distro.name(),
@@ -606,41 +607,41 @@ fn main() {
             )
         );
     } else {
-        println!();
-        println!(
+        outln!();
+        outln!(
             "  {}",
             "══════════════════════════════════════════════"
                 .cyan()
                 .dimmed()
         );
-        println!(
+        outln!(
             "  {} {}",
             "⚡ Total freed:".white().bold(),
             utils::format_size(run.total_freed).green().bold()
         );
         if failures > 0 {
-            println!("  {} {}", "✘".red().bold(), failure_summary(failures).red());
+            outln!("  {} {}", "✘".red().bold(), failure_summary(failures).red());
         }
-        println!(
+        outln!(
             "  {} {:.2}s",
             "⏱  Completed in:".white().bold(),
             elapsed.as_secs_f64()
         );
         if cli.dry_run {
-            println!(
+            outln!(
                 "  {}",
                 "📋 This was a dry run — no changes were made"
                     .yellow()
                     .bold()
             );
         }
-        println!(
+        outln!(
             "  {}",
             "══════════════════════════════════════════════"
                 .cyan()
                 .dimmed()
         );
-        println!();
+        outln!();
     }
 
     let status = exit_status(failures);

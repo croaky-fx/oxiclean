@@ -590,6 +590,8 @@ regression guards:
   from a `PATH` entry that others can write to or with a variable that loads code
   from somewhere else
 - A cache or `DISTDIR` that is replaced after it was checked is left alone
+- Output that cannot be written (a closed pipe, a full disk) is dropped and the run
+  goes on: every line goes through `outln!` and `out!`, never `println!`
 - Escape sequences, forged lines and bidirectional overrides in a name are spelled
   out by every helper that prints
 - `--deep` removes only the Maven versions that Maven fetched, and empties Gentoo's
