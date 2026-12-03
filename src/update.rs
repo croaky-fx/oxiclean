@@ -121,7 +121,12 @@ fn is_newer(current: &str, latest: &str) -> bool {
 /// Map the compile-time target arch to a release-asset token, or `None` for
 /// architectures we don't publish prebuilt binaries for.
 fn asset_arch() -> Option<&'static str> {
-    match std::env::consts::ARCH {
+    arch_token(std::env::consts::ARCH)
+}
+
+/// The release-asset token for the architecture called `arch`.
+fn arch_token(arch: &str) -> Option<&'static str> {
+    match arch {
         "x86_64" => Some("x86_64"),
         "aarch64" => Some("aarch64"),
         _ => None,
@@ -131,7 +136,12 @@ fn asset_arch() -> Option<&'static str> {
 /// Detect libc by looking for the musl loader file — pure `std::fs`, no shell,
 /// nothing non-POSIX. Defaults to `gnu` when no musl loader is present.
 fn detect_libc() -> &'static str {
-    if let Ok(entries) = std::fs::read_dir("/lib") {
+    libc_in(Path::new("/lib"))
+}
+
+/// `musl` when `dir` holds a musl loader, `gnu` when it holds none.
+fn libc_in(dir: &Path) -> &'static str {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             if let Some(name) = e.file_name().to_str() {
                 if name.starts_with("libc.musl-") || name.starts_with("ld-musl-") {
@@ -1267,6 +1277,8 @@ mod tests {
     fn test_asset_arch_is_supported_on_this_host() {
         // CI and dev machines are x86_64 or aarch64 — both must map.
         assert!(asset_arch().is_some());
+        // And it names the architecture this was built for.
+        assert_eq!(asset_arch(), Some(std::env::consts::ARCH));
     }
 
     #[test]
@@ -3501,5 +3513,39 @@ kCKRscM+6UU72MS9e5fVEwQN99VTe6AeiEq18zsL7Bs0YEd/hpUqEtQv/qTZr2cKM6kygF5/sYOmZfoj
             SECS_5,
         );
         assert_eq!(r, Ok(()));
+    }
+
+    #[test]
+    fn test_only_the_architectures_with_a_binary_get_an_asset_name() {
+        assert_eq!(arch_token("x86_64"), Some("x86_64"));
+        assert_eq!(arch_token("aarch64"), Some("aarch64"));
+        for other in ["arm", "riscv64", "powerpc64", "s390x", "x86", ""] {
+            assert_eq!(arch_token(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn test_musl_is_told_by_its_loader_and_by_nothing_else() {
+        use crate::testdir::TestDir;
+        // Nothing there, or nothing that is a musl loader: glibc.
+        let dir = TestDir::new("libc_in");
+        assert_eq!(libc_in(&dir.join("missing")), "gnu");
+        assert_eq!(libc_in(&dir), "gnu");
+        for name in [
+            "ld-linux-x86-64.so.2",
+            "libc.so.6",
+            "libmusl.so",
+            "x-ld-musl-x86_64.so.1",
+            "y-libc.musl-x86_64.so.1",
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        assert_eq!(libc_in(&dir), "gnu");
+        // Either of the two names a musl system has.
+        for name in ["ld-musl-x86_64.so.1", "libc.musl-x86_64.so.1"] {
+            let musl = TestDir::new("libc_in_musl");
+            std::fs::write(musl.join(name), b"").unwrap();
+            assert_eq!(libc_in(&musl), "musl", "{name}");
+        }
     }
 }

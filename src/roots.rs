@@ -1042,4 +1042,67 @@ mod tests {
         assert_eq!(list.len(), 3, "{list:?}");
         assert!([&real, &one, &two].iter().all(|p| list.contains(p)));
     }
+
+    // ── the real names of the system locations ──────────
+
+    #[test]
+    fn a_location_is_listed_with_the_place_its_link_leads_to() {
+        let d = TestDir::new("real_names");
+        let real = mkdir(d.join("usr/bin"));
+        let link = d.join("bin");
+        symlink(&real, &link).unwrap();
+        // The place it leads to first, then the name it was given.
+        assert_eq!(
+            with_real_paths(&[link.to_str().unwrap()]),
+            vec![real.canonicalize().unwrap(), link]
+        );
+    }
+
+    #[test]
+    fn a_location_is_listed_once_however_many_names_reach_it() {
+        let d = TestDir::new("real_names_once");
+        let real = mkdir(d.join("real"));
+        let (one, two) = (d.join("one"), d.join("two"));
+        symlink(&real, &one).unwrap();
+        symlink(&real, &two).unwrap();
+        let names = [&real, &one, &two, &real, &one].map(|p| p.to_str().unwrap());
+        let listed = with_real_paths(&names);
+
+        let mut once = listed.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), listed.len(), "{listed:?}");
+        for place in [&real.canonicalize().unwrap(), &one, &two] {
+            assert!(listed.contains(place), "{place:?} missing from {listed:?}");
+        }
+    }
+
+    #[test]
+    fn a_location_that_is_not_there_is_listed_as_it_was_given() {
+        let d = TestDir::new("real_names_missing");
+        let nothing = d.join("nothing-here");
+        assert_eq!(with_real_paths(&[nothing.to_str().unwrap()]), vec![nothing]);
+    }
+
+    // ── a path that cannot be read is not a path that is not there ──
+
+    #[test]
+    fn a_path_that_cannot_be_resolved_is_refused_and_is_not_called_missing() {
+        let d = TestDir::new("unresolvable");
+        let c = context(Some(&d), Some(owner_of(&d)));
+        // Two links that lead to each other, and a path below a file.
+        let (a, b) = (d.join("a"), d.join("b"));
+        symlink(&b, &a).unwrap();
+        symlink(&a, &b).unwrap();
+        let file = d.join("file");
+        fs::write(&file, b"x").unwrap();
+        for path in [a, file.join("below")] {
+            for source in ALL {
+                assert!(
+                    why(check(&c, &path, source)).contains("cannot be resolved"),
+                    "{path:?} via {source:?}"
+                );
+            }
+        }
+    }
 }

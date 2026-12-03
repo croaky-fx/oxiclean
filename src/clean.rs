@@ -4368,4 +4368,39 @@ odd-notes          1.0           8      latest/stable    pub           redisable
             assert!(base.join("moved/b").exists(), "{replacement}");
         }
     }
+
+    #[test]
+    fn test_the_hand_pruned_hint_is_for_that_kind_of_helper_and_no_other() {
+        use crate::detect::AurHelper;
+        let paru = AurHelper {
+            bin: "paru",
+            clean: Some(&["-Sc", "--noconfirm"]),
+            deep_clean: Some(&["-Scc", "--noconfirm"]),
+            prune_dirs: &[],
+            prune_dirs_deep: &[],
+        };
+        let aura = AurHelper {
+            bin: "aura",
+            clean: None,
+            deep_clean: None,
+            prune_dirs: &["builds"],
+            prune_dirs_deep: &["cache", "packages"],
+        };
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let both = [paru, aura];
+
+        assert!(skipped_has_hand_pruned_helper(&names(&["aura"]), &both));
+        assert!(skipped_has_hand_pruned_helper(
+            &names(&["torch", "aura"]),
+            &both
+        ));
+        // A helper with a command of its own is held back for another reason, and
+        // there is nothing to explain about it.
+        assert!(!skipped_has_hand_pruned_helper(&names(&["paru"]), &both));
+        // What else was spared is no helper's directory.
+        assert!(!skipped_has_hand_pruned_helper(&names(&["torch"]), &both));
+        // A helper that is not installed has no directory to explain.
+        assert!(!skipped_has_hand_pruned_helper(&names(&["aura"]), &[paru]));
+        assert!(!skipped_has_hand_pruned_helper(&[], &both));
+    }
 }
