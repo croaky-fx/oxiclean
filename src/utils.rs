@@ -3305,11 +3305,14 @@ mod tests {
         remove_entry(path, is_real_dir, &Mounts::default()).map(|removal| removal.removed)
     }
 
-    /// Put a tool called `name` in `dir`: a symlink that behaves like `sh`.
+    /// Put a tool called `name` in `dir`: a script that behaves like `sh`. It is
+    /// not a link to `sh`, because where `sh` is BusyBox a link runs the BusyBox
+    /// program named after it, and there is none called `dotnet`.
     fn sh_as(dir: &Path, name: &str) -> PathBuf {
-        let link = dir.join(name);
-        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
-        link
+        let tool = dir.join(name);
+        fs::write(&tool, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        tool
     }
 
     /// `dir` spelled relative to the current directory, so a test can build
