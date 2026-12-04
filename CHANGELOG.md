@@ -64,6 +64,11 @@
   (`scripts/release-notes.sh`), and `scripts/sign-release.sh` checks it, shows it and
   signs it together with the binaries. `scripts/test-release-checks.sh` covers both
   scripts, and CI runs it.
+- **CI builds and tests on six distributions.** Arch Linux, Debian, Ubuntu, Fedora,
+  openSUSE and Alpine each build the program and run the whole test suite in a
+  container, as an ordinary user and as root, and a dry run in each has to name the
+  distribution. `scripts/test-in-container.sh` does the same on a machine with
+  podman or docker.
 
 ## [1.9.0] - 2026-11-05
 

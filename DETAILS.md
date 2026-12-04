@@ -619,6 +619,12 @@ end to end this way. These tests skip where a user cannot have a namespace, wher
 `/usr` cannot be made writable for the run (image-based systems), and, for the
 "home that is not root's" ones, where the tests already run as real root.
 
+**Distributions.** CI runs the whole test suite in a container of each of Arch
+Linux, Debian, Ubuntu, Fedora, openSUSE and Alpine, as an ordinary user and again
+as root, and then a dry run that has to name the distribution.
+`scripts/test-in-container.sh IMAGE NAME` does the same with podman or docker on
+any machine, for what is committed.
+
 Two tests are ignored by default and run in the release workflow: that the binary
 carries a signing key, and that its TLS stack accepts the certificates of the hosts
 `--update` talks to (it needs the network).

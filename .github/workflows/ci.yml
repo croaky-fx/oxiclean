@@ -66,3 +66,42 @@ jobs:
           test -n "$msrv"
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" build --locked --all-targets
+
+  # The whole test suite in a container of each distribution, as an ordinary user
+  # and as root, then a dry run that has to name the distribution. The same script
+  # runs on a developer's machine with podman or docker.
+  distros:
+    name: Distribution (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arch Linux
+            image: docker.io/library/archlinux:latest
+            distro: Arch Linux
+          - name: Debian
+            image: docker.io/library/debian:stable
+            distro: Debian/Ubuntu
+          - name: Ubuntu
+            image: docker.io/library/ubuntu:24.04
+            distro: Debian/Ubuntu
+          - name: Fedora
+            image: docker.io/library/fedora:latest
+            distro: Fedora/RHEL
+          - name: openSUSE
+            image: docker.io/opensuse/tumbleweed:latest
+            distro: openSUSE/SLES
+          - name: Alpine
+            image: docker.io/library/alpine:latest
+            distro: Alpine Linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/test-in-container.sh "$IMAGE" "$DISTRO"
+        env:
+          ENGINE: docker
+          IMAGE: ${{ matrix.image }}
+          DISTRO: ${{ matrix.distro }}
