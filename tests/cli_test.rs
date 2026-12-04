@@ -11,6 +11,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A home directory made for one test, and removed when the test is over.
 struct Home {
@@ -216,13 +217,23 @@ fn test_dry_run_trash() {
     assert!(stdout(&out).contains("Would free"), "{}", report(&out));
 }
 
+/// A run of `--all` starts the machine's own package manager, and some of them
+/// allow one root at a time (zypper does), so the tests that do it take turns.
+static WHOLE_SYSTEM: Mutex<()> = Mutex::new(());
+
+fn whole_system() -> MutexGuard<'static, ()> {
+    WHOLE_SYSTEM.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[test]
 fn test_dry_run_all() {
+    let _turn = whole_system();
     Home::lived_in("dry_all").dry_run_changes_nothing(&["--all", "--dry-run"]);
 }
 
 #[test]
 fn test_dry_run_deep() {
+    let _turn = whole_system();
     Home::lived_in("dry_deep").dry_run_changes_nothing(&["--all", "--dry-run", "--deep"]);
 }
 
