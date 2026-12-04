@@ -69,6 +69,8 @@
   container, as an ordinary user and as root, and a dry run in each has to name the
   distribution. `scripts/test-in-container.sh` does the same on a machine with
   podman or docker.
+- **`SECURITY.md` says how to report a vulnerability.** Reports go in privately,
+  through GitHub, and the file lists what counts.
 
 ## [1.9.0] - 2026-11-05
 

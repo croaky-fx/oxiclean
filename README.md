@@ -398,6 +398,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
 - [Testing](DETAILS.md#testing) — the 407 unit tests, the 85 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
+- [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 
 ---
 
