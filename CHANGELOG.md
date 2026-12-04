@@ -24,6 +24,12 @@
   could be swapped for another in that time. The directory that passed is now
   remembered, and if the path leads somewhere else by the time the first entry would
   go, nothing is removed and the run says so.
+- **The TLS libraries behind `--update` are updated.** The versions of `rustls`,
+  `rustls-webpki` and `webpki-roots` in 1.9.0 have six published security advisories
+  against them, among them certificates from distrusted intermediate authorities
+  being accepted. The versions in use now have the fixes. A downloaded file is still
+  checked against the signature before anything is installed, whatever the
+  connection did.
 
 ### Changed
 - **`--update` shows what is new from a text the signature covers.** Each release
