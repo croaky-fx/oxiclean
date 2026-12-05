@@ -1,0 +1,24 @@
+# Pull requests for newer versions of what the project builds with: the actions in
+# the workflows, which are pinned to a commit with the version in a comment after
+# it, and the crates in Cargo.lock. Updates that are not a new major version come
+# together in one pull request a week; a new major version gets one of its own.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      actions:
+        update-types: [minor, patch]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      crates:
+        update-types: [minor, patch]

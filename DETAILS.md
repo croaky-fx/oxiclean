@@ -396,6 +396,15 @@ What this does not cover is listed in
 installer's check (it needs `minisign`, and the key comes with the script), and
 releases up to 1.8.0, which have the old updater.
 
+### Dependencies and builds
+
+- **The actions are pinned to a commit.** A tag can be moved to other code after
+  it has been trusted, a commit hash cannot. Each `uses:` line in the workflows
+  names the commit of the version it runs, with the version in a comment after
+  it. Dependabot reads that comment and proposes the next version every week, for
+  the actions and for the crates in `Cargo.lock` alike; updates that are not a new
+  major version come together in one pull request.
+
 ### Portage build-tmp cleanup
 
 The most destructive path in the codebase — it clears the contents of

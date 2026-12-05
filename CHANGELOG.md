@@ -77,6 +77,10 @@
   podman or docker.
 - **`SECURITY.md` says how to report a vulnerability.** Reports go in privately,
   through GitHub, and the file lists what counts.
+- **The actions the workflows use are pinned to a commit.** Each one names the
+  commit of the version it runs, with the version in a comment, so a tag that is
+  moved afterwards changes nothing. Dependabot sends a pull request every week for
+  newer actions and crates; a new major version comes in one of its own.
 
 ## [1.9.0] - 2026-11-05
 
