@@ -20,12 +20,14 @@ jobs:
     name: Release can update itself
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           # Every tag, so that nothing already released can be higher.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Tag, Cargo.toml, PKGBUILD and CHANGELOG.md agree
         # The updater runs the downloaded binary with --version and insists on
         # exactly the version the signature names. A mismatch here would make
@@ -36,7 +38,7 @@ jobs:
         # The text --update shows. It goes to the draft with the binaries, and
         # scripts/sign-release.sh puts it in the signed list.
         run: scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > WHATSNEW.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: WHATSNEW.txt
           path: WHATSNEW.txt
@@ -64,18 +66,19 @@ jobs:
           - target: aarch64-unknown-linux-musl
             name: oxiclean-aarch64-linux-musl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - name: Install musl tools (x86)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get install -y musl-tools
       - name: Set up cross toolchain (arm64)
         if: contains(matrix.target, 'aarch64')
-        uses: taiki-e/setup-cross-toolchain-action@v1
+        uses: taiki-e/setup-cross-toolchain-action@0375eb1d01bea430aa3202965839a7092960a23b # v1.43.1
         with:
           target: ${{ matrix.target }}
       # --locked: the release is built from the dependency versions that were
@@ -85,7 +88,7 @@ jobs:
       - name: Record the checksum
         # What scripts/sign-release.sh asks the maintainer to compare with.
         run: sha256sum ${{ matrix.name }} | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
@@ -96,13 +99,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           # A draft, so nobody (install.sh and `oxiclean --update` included)
           # sees it until the checksum list has been signed offline with
