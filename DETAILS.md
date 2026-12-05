@@ -414,6 +414,12 @@ releases up to 1.8.0, which have the old updater.
   it. Dependabot reads that comment and proposes the next version every week, for
   the actions and for the crates in `Cargo.lock` alike; updates that are not a new
   major version come together in one pull request.
+- **The release is built twice and compared.** `scripts/check-reproducible.sh`
+  builds the committed source in two different directories and fails unless the
+  two binaries are identical, so a build path, a time or anything random in the
+  output shows up as a difference. CI runs it. It is one machine with one
+  toolchain: another Rust version or another C library gives other bytes, so it
+  does not promise that the release can be rebuilt elsewhere to the same file.
 
 ### Portage build-tmp cleanup
 

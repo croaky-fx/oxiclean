@@ -106,3 +106,18 @@ jobs:
           ENGINE: docker
           IMAGE: ${{ matrix.image }}
           DISTRO: ${{ matrix.distro }}
+
+  # The release binary, built twice in two directories, has to come out the same
+  # file. The same script runs on a developer's machine.
+  reproducible:
+    name: Reproducible build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: scripts/check-reproducible.sh

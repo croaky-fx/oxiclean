@@ -81,6 +81,9 @@
   or `deny.toml` change, and once a week, it fails on a crate with a known
   vulnerability, an unmaintained or yanked one, a licence that is not on the list
   in `deny.toml`, and a crate that comes from anywhere but crates.io.
+- **CI builds the release twice and compares the two.** The binary is built from
+  the same source in two directories, and the check fails unless the files are
+  identical. `scripts/check-reproducible.sh` does the same on any machine.
 - **The actions the workflows use are pinned to a commit.** Each one names the
   commit of the version it runs, with the version in a comment, so a tag that is
   moved afterwards changes nothing. Dependabot sends a pull request every week for
