@@ -398,6 +398,16 @@ releases up to 1.8.0, which have the old updater.
 
 ### Dependencies and builds
 
+- **The dependencies are checked against rules.** `deny.toml` is read by
+  `cargo-deny`. It fails on a known vulnerability, an unmaintained or unsound
+  crate or a yanked version, in any crate the build uses and not only the ones
+  oxiclean names; on a licence that is not on its list; on a version requirement
+  written as `*`; and on a crate that does not come from crates.io. Two versions
+  of one crate only warn. Only what the four Linux builds use counts. The
+  Dependencies workflow runs it when `Cargo.toml`, `Cargo.lock` or `deny.toml`
+  change and once a week, since an advisory can be published for a version that
+  was fine when it was locked. `cargo install --locked cargo-deny` and
+  `cargo deny --locked check` do the same on any machine.
 - **The actions are pinned to a commit.** A tag can be moved to other code after
   it has been trusted, a commit hash cannot. Each `uses:` line in the workflows
   names the commit of the version it runs, with the version in a comment after

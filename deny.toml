@@ -1,0 +1,45 @@
+# Read by `cargo deny check`: the Dependencies workflow in CI runs it, and so can
+# anyone, with `cargo install cargo-deny`.
+
+# Only Linux is built, so only what the four Linux builds use counts.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+]
+
+# A known vulnerability, a crate that nobody maintains any more, an unsound one and
+# a yanked version all fail the check, in the crates oxiclean names and in the ones
+# they bring along.
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+# The licences the dependencies are under. One that is not listed has to be read
+# and added here before it can be used.
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+# Crates come from crates.io and nowhere else.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

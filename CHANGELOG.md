@@ -77,6 +77,10 @@
   podman or docker.
 - **`SECURITY.md` says how to report a vulnerability.** Reports go in privately,
   through GitHub, and the file lists what counts.
+- **CI checks the dependencies with `cargo-deny`.** When `Cargo.toml`, `Cargo.lock`
+  or `deny.toml` change, and once a week, it fails on a crate with a known
+  vulnerability, an unmaintained or yanked one, a licence that is not on the list
+  in `deny.toml`, and a crate that comes from anywhere but crates.io.
 - **The actions the workflows use are pinned to a commit.** Each one names the
   commit of the version it runs, with the version in a comment, so a tag that is
   moved afterwards changes nothing. Dependabot sends a pull request every week for
