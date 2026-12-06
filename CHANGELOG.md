@@ -31,6 +31,16 @@
   checked against the signature before anything is installed, whatever the
   connection did.
 
+### Added
+- **`oxiclean --doctor` shows what oxiclean finds on your machine.** It lists the
+  distribution and package manager it detected, whether it runs as root or through
+  `sudo` or `doas`, which of the programs a cleanup starts it can find and where,
+  whether `--cache` would use your cache directory or refuse it, and which
+  environment variables that move a cache are set. It changes nothing and asks for
+  no password. Your home directory is written as `~` and the variables are listed
+  by name, so the output can go into a bug report. `--json` gives the same as one
+  document.
+
 ### Changed
 - **`--update` shows what is new from a text the signature covers.** Each release
   now carries a short text of what changed for the people using it, and the signed

@@ -3733,6 +3733,7 @@ mod tests {
         let modules = [
             ("clean.rs", include_str!("clean.rs")),
             ("dev.rs", include_str!("dev.rs")),
+            ("doctor.rs", include_str!("doctor.rs")),
             ("detect.rs", include_str!("detect.rs")),
             ("roots.rs", include_str!("roots.rs")),
             ("update.rs", include_str!("update.rs")),
@@ -3771,6 +3772,7 @@ mod tests {
             ("clean.rs", include_str!("clean.rs")),
             ("detect.rs", include_str!("detect.rs")),
             ("dev.rs", include_str!("dev.rs")),
+            ("doctor.rs", include_str!("doctor.rs")),
             ("main.rs", include_str!("main.rs")),
             ("mounts.rs", include_str!("mounts.rs")),
             ("roots.rs", include_str!("roots.rs")),

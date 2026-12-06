@@ -666,6 +666,8 @@ fn test_a_json_run_and_the_refusals_keep_their_exit_status_without_a_stdout() {
     let home = Home::lived_in("stdout_full_status");
     for (args, status) in [
         (vec!["--cache", "--json", "--yes"], 0),
+        (vec!["--doctor"], 0),
+        (vec!["--doctor", "--json"], 0),
         (vec![], 1),
         (vec!["--update", "--json"], 2),
     ] {
@@ -680,5 +682,227 @@ fn test_a_json_run_and_the_refusals_keep_their_exit_status_without_a_stdout() {
             "{args:?}: {}",
             report(&out)
         );
+    }
+}
+
+// ── --doctor ──
+
+/// The value of the row `label` in the doctor's text, or `None` when there is no
+/// such row.
+fn doctor_row<'a>(said: &'a str, label: &str) -> Option<&'a str> {
+    said.lines()
+        .find_map(|line| line.strip_prefix(&format!("  {label:<15} ")))
+}
+
+#[test]
+fn test_the_doctor_describes_the_machine_and_changes_nothing() {
+    let home = Home::lived_in("doctor");
+    // Tools of the person's own, which only their PATH leads to.
+    for name in ["doas", "snap", "flatpak"] {
+        home.tool(name, "exit 0");
+    }
+    let out = home.dry_run_changes_nothing(&["--doctor"]);
+    let said = stdout(&out);
+    for part in [
+        "\nSystem\n",
+        "\nRun\n",
+        "\nTools\n",
+        "\nPlaces\n",
+        "\nEnvironment\n",
+    ] {
+        assert!(said.contains(part), "no {part:?}\n{}", report(&out));
+    }
+    assert!(said.starts_with("OxiClean "), "{}", report(&out));
+    assert_eq!(
+        doctor_row(&said, "Home"),
+        Some("usable"),
+        "{}",
+        report(&out)
+    );
+
+    // Safe to paste: the home directory is written as ~ and never in full.
+    let dir = home.dir.display().to_string();
+    assert!(!said.contains(&dir), "{}", report(&out));
+    assert_eq!(
+        doctor_row(&said, "Cache"),
+        Some("ok: ~/.cache"),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(
+        doctor_row(&said, "Variables"),
+        Some("as you have them"),
+        "{}",
+        report(&out)
+    );
+
+    // A tool of the person's own is never shown as where privileged commands
+    // look: it is the system's, or it is marked as found through PATH only.
+    for name in ["doas", "snap", "flatpak"] {
+        let found = doctor_row(&said, name)
+            .unwrap_or_else(|| panic!("no row for {name}\n{}", report(&out)));
+        let marked = format!(
+            "~/.local/bin/{name} (only on your PATH, which privileged commands do not search)"
+        );
+        assert!(
+            found.starts_with('/') || found == marked,
+            "{name}: {found}\n{}",
+            report(&out)
+        );
+    }
+}
+
+#[test]
+fn test_the_doctor_json_is_one_document() {
+    let home = Home::lived_in("doctor_json");
+    let out = home.dry_run_changes_nothing(&["--doctor", "--json"]);
+    let said = stdout(&out);
+    assert_eq!(said.trim_end().lines().count(), 1, "{}", report(&out));
+    assert!(!said.contains('\u{1b}'), "{}", report(&out));
+    assert!(
+        !said.contains(&home.dir.display().to_string()),
+        "{}",
+        report(&out)
+    );
+
+    let doc: serde_json::Value = serde_json::from_str(said.trim())
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(doc["schema"], 1);
+    assert_eq!(doc["status"], "ok");
+    assert_eq!(doc["errors"], serde_json::json!([]));
+    assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
+    assert!(doc["system"]["distro"].is_string(), "{said}");
+    assert!(doc["run"]["privilege"].is_string(), "{said}");
+    assert!(
+        doc["tools"].as_array().is_some_and(|t| !t.is_empty()),
+        "{said}"
+    );
+    assert_eq!(doc["places"]["home"], "usable", "{said}");
+    assert_eq!(doc["places"]["cache"]["state"], "ok", "{said}");
+    assert_eq!(doc["places"]["cache"]["detail"], "~/.cache", "{said}");
+}
+
+#[test]
+fn test_the_doctor_is_a_mode_of_its_own() {
+    // Next to something that cleans, or asks, it would be one of the two
+    // quietly ignored. Only --json goes with it.
+    let home = Home::lived_in("doctor_alone");
+    let before = home.snapshot();
+    for args in [
+        vec!["--doctor", "--all"],
+        vec!["--doctor", "--cache"],
+        vec!["--doctor", "--dev"],
+        vec!["--doctor", "--update"],
+        vec!["--doctor", "--yes"],
+        vec!["--doctor", "--deep"],
+        vec!["--doctor", "--dry-run"],
+        vec!["--doctor", "--quiet"],
+        vec!["--doctor", "--verbose"],
+        vec!["--doctor", "--skip", "cache"],
+        vec!["--doctor", "--generate-completion", "bash"],
+    ] {
+        let out = home.run(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}\n{}", report(&out));
+        assert!(stdout(&out).is_empty(), "{args:?}\n{}", report(&out));
+    }
+    assert_eq!(before, home.snapshot());
+}
+
+#[test]
+fn test_the_doctor_says_when_the_cache_is_refused_and_still_hides_the_home() {
+    // `XDG_CACHE_HOME=$HOME` is the mistake that once meant emptying a home
+    // directory. The report says it is refused, and where, without the path.
+    let home = Home::lived_in("doctor_refused");
+    let before = home.snapshot();
+    let out = home
+        .oxiclean(&["--doctor"])
+        .env("XDG_CACHE_HOME", &home.dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", report(&out));
+    let said = stdout(&out);
+    let cache =
+        doctor_row(&said, "Cache").unwrap_or_else(|| panic!("no Cache row\n{}", report(&out)));
+    assert!(
+        cache.starts_with("refused: XDG_CACHE_HOME=~ "),
+        "{}",
+        report(&out)
+    );
+    assert!(
+        !said.contains(&home.dir.display().to_string()),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+}
+
+#[test]
+fn test_the_doctor_hides_the_home_under_the_name_of_the_program_and_the_one_of_home() {
+    // The program is found at its real path, and `$HOME` may lead there through
+    // a link. Both are the home directory, and neither is written out.
+    let home = Home::new("doctor_program");
+    let route = Home::new("doctor_program_route");
+    let linked = route.path("home");
+    symlink(&home.dir, &linked).unwrap();
+    fs::create_dir_all(home.path("bin")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_oxiclean"), home.path("bin/oxiclean")).unwrap();
+
+    let ask = |args: &[&str]| {
+        Command::new(home.path("bin/oxiclean"))
+            .env_clear()
+            .env("HOME", &linked)
+            .env("PATH", home.path(".local/bin"))
+            .env("TERM", "dumb")
+            .env("NO_COLOR", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = ask(&["--doctor"]);
+    assert!(out.status.success(), "{}", report(&out));
+    let said = stdout(&out);
+    assert_eq!(
+        doctor_row(&said, "Program"),
+        Some("~/bin/oxiclean"),
+        "{}",
+        report(&out)
+    );
+    for spelling in [&home.dir, &linked] {
+        assert!(
+            !said.contains(&spelling.display().to_string()),
+            "{}",
+            report(&out)
+        );
+    }
+
+    let out = ask(&["--doctor", "--json"]);
+    assert!(out.status.success(), "{}", report(&out));
+    assert!(
+        stdout(&out).contains("\"executable\":\"~/bin/oxiclean\""),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_the_doctor_names_the_variables_that_move_a_cache_and_not_what_they_hold() {
+    let home = Home::new("doctor_moved");
+    let out = home
+        .oxiclean(&["--doctor"])
+        .env("UV_CACHE_DIR", "/private/elsewhere")
+        .env("PIP_CACHE_DIR", "/other/secret")
+        .env("GOPATH", "")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", report(&out));
+    let said = stdout(&out);
+    assert_eq!(
+        doctor_row(&said, "Moved caches"),
+        Some("set: UV_CACHE_DIR, PIP_CACHE_DIR"),
+        "{}",
+        report(&out)
+    );
+    for kept_back in ["private", "elsewhere", "secret", "other"] {
+        assert!(!said.contains(kept_back), "{kept_back}\n{}", report(&out));
     }
 }

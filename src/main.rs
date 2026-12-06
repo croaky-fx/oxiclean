@@ -1,6 +1,7 @@
 mod clean;
 mod detect;
 mod dev;
+mod doctor;
 mod mounts;
 mod roots;
 #[cfg(test)]
@@ -71,6 +72,7 @@ impl SystemInfo {
         oxiclean --packages --orphans   Clean pkg cache & orphans only\n  \
         oxiclean --dev                  Clean dev-tool caches (npm, cargo, ...)\n  \
         oxiclean --all --dev --dry-run  Preview everything including dev caches\n  \
+        oxiclean --doctor               Show what oxiclean finds on this machine\n  \
         oxiclean --generate-completion bash > ~/.local/share/bash-completion/completions/oxiclean"
 )]
 struct Cli {
@@ -177,6 +179,14 @@ struct Cli {
     /// only; package-manager installs are told to use their package manager).
     #[arg(short = 'u', long)]
     update: bool,
+
+    /// Show what oxiclean finds on this machine and what it would refuse, then exit
+    ///
+    /// Changes nothing and asks for no password. Paths below your home directory
+    /// are shown as ~, and the variables that move a cache are listed by name, not
+    /// by value. Works with --json.
+    #[arg(long, conflicts_with_all = ["cache", "packages", "orphans", "aur", "flatpak", "snap", "journal", "trash", "coredumps", "dev", "trim", "all", "skip", "deep", "yes", "dry_run", "quiet", "verbose", "generate_completion", "update"])]
+    doctor: bool,
 }
 
 /// The set of cleanup operations to run, resolved from the CLI flags.
@@ -321,6 +331,20 @@ fn main() {
     // nothing starts with them.
     let left_out_of_path = utils::harden_path_for_root();
     let dropped_env = utils::drop_env_unsafe_for_root();
+
+    // The doctor looks and says. It runs after the environment is hardened, so it
+    // reports the machine as a run would find it, and it starts nothing that
+    // changes anything.
+    if cli.doctor {
+        let sys = SystemInfo::detect();
+        let facts = doctor::gather(&sys, &left_out_of_path, &dropped_env);
+        if cli.json {
+            outln!("{}", doctor::json(&facts, JSON_SCHEMA));
+        } else {
+            out!("{}", doctor::text(&facts));
+        }
+        return;
+    }
 
     // Self-update is a standalone mode — it ignores the cleanup flags.
     if cli.update {
@@ -1003,6 +1027,43 @@ mod tests {
     }
 
     // ── JSON string encoder ──
+
+    #[test]
+    fn test_the_doctor_goes_with_nothing_but_json() {
+        // Next to something that cleans, or asks, it would be one of the two
+        // quietly ignored. A flag that is added later is refused here until it
+        // is listed as one that does not go with --doctor.
+        let command = Cli::command();
+        let mut tried = 0;
+        for arg in command.get_arguments() {
+            let id = arg.get_id().as_str();
+            if matches!(id, "doctor" | "json") {
+                continue;
+            }
+            let flag = format!("--{}", arg.get_long().unwrap_or(id));
+            let mut args = vec!["oxiclean", "--doctor", flag.as_str()];
+            if matches!(
+                arg.get_action(),
+                clap::ArgAction::Set | clap::ArgAction::Append
+            ) {
+                args.push(if id == "skip" { "cache" } else { "bash" });
+            }
+            let refused = Cli::try_parse_from(args.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} was accepted"));
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}: {refused}"
+            );
+            tried += 1;
+        }
+        // Not none of them: the loop has to have had something to try.
+        assert!(tried >= 20, "{tried}");
+
+        let alone = Cli::try_parse_from(["oxiclean", "--doctor", "--json"]).unwrap();
+        assert!(alone.doctor && alone.json);
+    }
 
     #[test]
     fn test_json_string_escapes() {

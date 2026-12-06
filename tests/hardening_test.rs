@@ -2869,6 +2869,78 @@ fn test_root_in_its_own_home_works_in_it_as_before() {
     }
 }
 
+// ── The doctor, on a made-up machine ──
+
+#[test]
+fn test_the_doctor_asks_whether_a_package_manager_owns_the_program_and_starts_nothing_else() {
+    let machine = arch_machine_with_tools_at_home("doctor_starts_nothing", None);
+    for name in ["sudo", "snap", "journalctl", "fstrim"] {
+        machine.tool(name, &format!("echo \"{name} $*\" >> \"$FAKE_LOG\"\n"));
+    }
+    // Root's own home, which is not open to anyone.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let home = machine.dir.join("home");
+        fs::set_permissions(home, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let Some(out) = machine.run(&["--doctor"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    let said = text(&out.stdout);
+    assert!(out.status.success(), "{shown}");
+
+    // The question --update puts to pacman is all that was started. The pacman
+    // of this machine owns everything, so the program is said to be its.
+    let calls = machine.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}\n{shown}");
+    assert!(calls[0].starts_with("pacman -Qo "), "{calls:?}\n{shown}");
+    assert!(said.contains("--update refuses; use:"), "{shown}");
+
+    // What it found is what the machine has, where a run looks for it.
+    for tool in ["sudo", "pacman", "flatpak", "snap", "journalctl", "fstrim"] {
+        assert!(
+            said.contains(&format!("  {tool:<15} /usr/bin/{tool}\n")),
+            "{tool}\n{shown}"
+        );
+    }
+    assert!(
+        said.contains(&format!("  {:<15} not found\n", "doas")),
+        "{shown}"
+    );
+    assert!(said.contains("  Running as      root\n"), "{shown}");
+    assert!(said.contains("  Home            usable\n"), "{shown}");
+    assert!(said.contains("  Name            Arch Linux\n"), "{shown}");
+    assert!(said.contains("  AUR helpers     yay\n"), "{shown}");
+}
+
+#[test]
+fn test_the_doctor_says_when_root_is_in_a_home_that_is_not_roots() {
+    if !usr_is_somebody_elses() {
+        eprintln!("skipped: /usr is the tests' own user's here, so no home is somebody else's");
+        return;
+    }
+    let machine = arch_machine_with_tools_at_home("doctor_foreign_home", Some("/usr"));
+    let Some(out) = machine.run(&["--doctor"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        text(&out.stdout).contains(
+            "  Home            running as root, but $HOME is not root's: its steps are refused\n"
+        ),
+        "{shown}"
+    );
+
+    let Some(out) = machine.run(&["--doctor", "--json"], "") else {
+        return;
+    };
+    let doc = one_document(&out);
+    assert_eq!(doc["places"]["home"], "not_roots", "{}", report(&out));
+    assert_eq!(doc["run"]["as_root"], true, "{}", report(&out));
+}
+
 // ── Root and the tools it finds through $PATH ──
 //
 // The user tier starts a tool it finds through the caller's PATH, with the

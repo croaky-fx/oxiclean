@@ -298,6 +298,23 @@ Each of those is enforced by a test. [Full list and rationale →](DETAILS.md#wh
 tradeoffs (some trigger gigabyte-scale re-downloads) and should be an explicit
 choice.
 
+### What it finds on your machine
+
+`--doctor` shows what oxiclean sees, without cleaning anything. Run it when a step
+is skipped and you don't know why, or before you report a problem:
+
+```bash
+oxiclean --doctor
+oxiclean --doctor --json
+```
+
+It lists the distribution and package manager oxiclean detected, whether it runs as
+root or through `sudo` or `doas`, which of the programs a cleanup starts it can
+find and where, whether `--cache` would use your cache directory or refuse it, and
+which environment variables that move a cache are set. Nothing is changed and no
+password is asked for. Paths below your home directory are shown as `~` and the
+variables are listed by name, so the output can go into a bug report.
+
 ### All flags
 
 ```
@@ -322,6 +339,7 @@ Options:
       --json                         Machine-readable JSON output (implies non-interactive)
   -v, --verbose                      Show raw helper command output (captured by default)
   -u, --update                       Update to the latest GitHub release
+      --doctor                       Show what oxiclean finds on this machine, then exit
       --generate-completion <SHELL>  Print shell completion script and exit
   -h, --help                         Print help (see more with '--help')
   -V, --version                      Print version

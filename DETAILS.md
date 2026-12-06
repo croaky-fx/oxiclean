@@ -527,6 +527,28 @@ The binary is a single self-contained file (~2 MB) using `clap` for CLI parsing,
 self-update needs no external `curl` or `wget`. The `musl` build is fully static
 with no runtime dependencies.
 
+### The doctor
+
+`--doctor` describes the machine without cleaning anything. It detects the
+distribution, the package manager and the AUR helpers as a run does; looks for each
+program a cleanup would start, first where a privileged command may come from and
+then on `$PATH`, and says when only the second finds it; asks the cache check what
+`--cache` would do with the cache directory; and lists which of the variables that
+move a tool's cache are set, what was taken out of root's `$PATH` and environment,
+and whether root is in a home that is not root's. It also says whether a package
+manager owns the running program, which decides what `--update` does. That is the
+one thing it starts: the ownership query of `pacman`, `dpkg` or `rpm` that
+`--update` makes. `sudo` and `doas` are looked for and never run.
+
+The output is meant to be pasted into a bug report. The home directory is written as
+`~` under the name `$HOME` gives it and under its real path, which is how the program
+is found when `$HOME` leads there through a link. A path that only starts like it
+(`/home/ann` against `/home/anna`) is left as it is, the variables that move a cache
+are listed by name and not by value, and text that comes from outside, such as a file
+name or a variable, has its control characters spelled out, colour sequences
+included. A test keeps the list of programs in step with what `clean.rs` starts, so a
+tool added to a cleanup is looked for here too.
+
 ---
 
 ## Project structure
@@ -549,6 +571,7 @@ oxiclean/
     ├── detect.rs   # Distro detection, privilege/disk detection
     ├── clean.rs    # System cleaning operations
     ├── dev.rs      # Dev-tool cache cleanup (npm, cargo, pip, ...)
+    ├── doctor.rs   # --doctor: what oxiclean finds on this machine
     ├── mounts.rs   # What is mounted where (/proc/self/mountinfo)
     ├── roots.rs    # Which directories may be emptied
     ├── update.rs   # Self-update (--update): GitHub check, signature, swap

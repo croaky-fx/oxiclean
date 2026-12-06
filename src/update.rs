@@ -479,7 +479,7 @@ fn query_owner(tool: &str, args: &[&str], exe: &Path) -> Ownership {
 /// If a system package manager owns `exe` — or is installed but its query
 /// failed — return the command the user should run instead. `None` means every
 /// package manager present cleanly disowned the binary, so self-update is safe.
-fn managed_by(exe: &Path) -> Option<String> {
+pub(crate) fn managed_by(exe: &Path) -> Option<String> {
     // Each probe's ownership tool exits 0 when it owns the path and 1 when it
     // cleanly doesn't — the exact contract `query_owner` relies on. We include
     // pacman, dpkg, and rpm because those are the ecosystems oxiclean is (or

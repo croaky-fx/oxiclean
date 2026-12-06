@@ -44,6 +44,21 @@ pub struct DevCache {
     pub note: &'static str,
 }
 
+/// The variables that move a cache which `--dev` empties, and which
+/// [`roots::check`] therefore looks at before anything is. `--doctor` says which
+/// of them are set. A resolver below that starts to read another one belongs
+/// here as well.
+pub(crate) const MOVABLE_CACHES: &[&str] = &[
+    "UV_CACHE_DIR",
+    "DENO_DIR",
+    "CCACHE_DIR",
+    "GOMODCACHE",
+    "GOPATH",
+    "PIP_CACHE_DIR",
+    "COMPOSER_CACHE_DIR",
+    "NUGET_PACKAGES",
+];
+
 // ─── Path helpers ────────────────────────────────────
 
 fn home_join(suffix: &str) -> Option<PathBuf> {

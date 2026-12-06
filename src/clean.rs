@@ -575,7 +575,7 @@ fn all_protected_dirs() -> Vec<&'static str> {
 
 /// Where the user's cache lives, and whether it may be emptied.
 #[derive(Debug, PartialEq, Eq)]
-enum CacheBase {
+pub(crate) enum CacheBase {
     /// `~/.cache`, or an `XDG_CACHE_HOME` that names the same directory.
     Standard(PathBuf),
     /// A cache the user moved with `XDG_CACHE_HOME`.
@@ -596,7 +596,7 @@ enum CacheBase {
 /// here costs far more than a cache: `XDG_CACHE_HOME=$HOME` used to mean
 /// "delete everything in the home directory". Every answer goes through
 /// [`roots::check`] first.
-fn user_cache_base() -> CacheBase {
+pub(crate) fn user_cache_base() -> CacheBase {
     let home = utils::home_dir();
     cache_base_from(
         &roots::Context::from_env(),
@@ -654,7 +654,7 @@ fn cache_base_from(ctx: &roots::Context, home: Option<&Path>, xdg: Option<&OsStr
 /// The value of `XDG_CACHE_HOME` when it is set to something the spec says to
 /// ignore (a relative path), so the user is told rather than left wondering why
 /// their setting did nothing.
-fn ignored_xdg(xdg: Option<&OsStr>) -> Option<String> {
+pub(crate) fn ignored_xdg(xdg: Option<&OsStr>) -> Option<String> {
     let value = xdg.filter(|v| !v.is_empty() && !Path::new(v).is_absolute())?;
     Some(value.to_string_lossy().into_owned())
 }
