@@ -912,6 +912,7 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
             "[DRY RUN] Would free {}",
             utils::format_size(clean_size)
         ));
+        say_preview(&sized);
         if relocated {
             utils::info(&format!(
                 "XDG_CACHE_HOME moves the cache to {}; a real run asks first (or needs --yes)",
@@ -939,6 +940,62 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
     }
     utils::say_freed(emptied.freed, mark);
     emptied.freed
+}
+
+/// How many entries a dry run of `--cache` names.
+const PREVIEW_ENTRIES: usize = 10;
+
+/// The entries of a cache that a dry run names: the biggest ones, largest first,
+/// and what the others come to. Entries of one size follow the order of their
+/// names, so that the same cache reads the same way twice. An entry that takes no
+/// space is neither named nor counted.
+struct Preview<'a> {
+    biggest: Vec<(&'a Path, u64)>,
+    more: usize,
+    more_size: u64,
+}
+
+fn preview_of(sized: &[(PathBuf, u64, bool)], named: usize) -> Preview<'_> {
+    let mut entries: Vec<(&Path, u64)> = sized
+        .iter()
+        .filter(|(_, size, _)| *size > 0)
+        .map(|(path, size, _)| (path.as_path(), *size))
+        .collect();
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let rest = entries.split_off(named.min(entries.len()));
+    Preview {
+        biggest: entries,
+        more: rest.len(),
+        more_size: rest.iter().map(|(_, size)| size).sum(),
+    }
+}
+
+/// A line for each of the biggest entries and one for the rest, the size first so
+/// that a long name does not push it out of line. It is detail, which `--quiet`
+/// leaves out as it does the other hints; `plain` is silent in `--json` mode and
+/// writes a name with whatever a terminal would act on spelled out.
+fn say_preview(sized: &[(PathBuf, u64, bool)]) {
+    if utils::is_quiet() {
+        return;
+    }
+    let preview = preview_of(sized, PREVIEW_ENTRIES);
+    for (path, size) in &preview.biggest {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        utils::plain(&format!(
+            "      \u{2022} {:>10}  {name}",
+            utils::format_size(*size)
+        ));
+    }
+    if preview.more > 0 {
+        utils::plain(&format!(
+            "      \u{2022} {:>10}  and {} more",
+            utils::format_size(preview.more_size),
+            preview.more
+        ));
+    }
 }
 
 /// Remove the entries chosen from a cache, but only while the cache is still the
@@ -2982,6 +3039,66 @@ mod tests {
         ]));
         // Nothing skipped → no hint.
         assert!(!skipped_has_dev_cache(&[]));
+    }
+
+    // ── What a dry run of --cache names ──
+
+    fn entry(name: &str, size: u64) -> (PathBuf, u64, bool) {
+        (PathBuf::from("/cache").join(name), size, true)
+    }
+
+    fn named(preview: &Preview) -> Vec<(String, u64)> {
+        preview
+            .biggest
+            .iter()
+            .map(|(path, size)| {
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    *size,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_the_preview_names_the_biggest_entries_first() {
+        let sized = [
+            entry("b", 200),
+            entry("a", 200),
+            entry("c", 5000),
+            entry("d", 10),
+        ];
+        let preview = preview_of(&sized, 3);
+        // Largest first, and entries of one size in the order of their names.
+        assert_eq!(
+            named(&preview),
+            [
+                ("c".to_string(), 5000),
+                ("a".to_string(), 200),
+                ("b".to_string(), 200)
+            ]
+        );
+        assert_eq!((preview.more, preview.more_size), (1, 10));
+    }
+
+    #[test]
+    fn test_the_preview_names_everything_when_there_is_little() {
+        let sized = [entry("x", 4096), entry("y", 8192)];
+        for most in [2, 10] {
+            let preview = preview_of(&sized, most);
+            assert_eq!(preview.biggest.len(), 2);
+            assert_eq!((preview.more, preview.more_size), (0, 0));
+        }
+        assert!(preview_of(&[], 10).biggest.is_empty());
+    }
+
+    #[test]
+    fn test_an_entry_that_takes_no_space_is_neither_named_nor_counted() {
+        let sized = [entry("empty", 0), entry("also-empty", 0), entry("x", 4096)];
+        let preview = preview_of(&sized, 1);
+        assert_eq!(named(&preview), [("x".to_string(), 4096)]);
+        assert_eq!((preview.more, preview.more_size), (0, 0));
+        assert!(preview_of(&[entry("empty", 0)], 10).biggest.is_empty());
     }
 
     #[test]

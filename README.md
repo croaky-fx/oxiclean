@@ -210,6 +210,9 @@ oxiclean --all --yes --quiet
 oxiclean --all --yes --deep
 ```
 
+A dry run of the user cache (`--cache`) also names the ten biggest entries that
+would go, largest first, and says what the rest come to.
+
 You can also target specific things if you don't want to clean everything:
 
 ```bash

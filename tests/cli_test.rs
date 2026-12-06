@@ -546,6 +546,70 @@ fn test_a_json_run_reports_what_it_removed() {
     home.assert_kept(&["Documents/thesis.txt"], &out);
 }
 
+// ── What a dry run of --cache names ──
+
+/// `len` bytes that do not compress, so that a file system that does (btrfs
+/// mounted with `compress=zstd`) still reports sizes that follow the lengths.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn test_a_dry_run_of_the_cache_names_the_biggest_entries_first() {
+    let home = Home::new("cache_preview");
+    // Twelve entries, each a little bigger than the one before, and a thirteenth,
+    // the biggest, with a name that tries to move the cursor.
+    for n in 1..=12usize {
+        let rel = format!(".cache/app{n:02}/data");
+        fs::create_dir_all(home.path(&rel).parent().unwrap()).unwrap();
+        fs::write(home.path(&rel), noise(n * 8192)).unwrap();
+    }
+    let odd = ".cache/\u{1b}[2Jevil/data";
+    fs::create_dir_all(home.path(odd).parent().unwrap()).unwrap();
+    fs::write(home.path(odd), noise(13 * 8192)).unwrap();
+
+    let out = home.dry_run_changes_nothing(&["--cache", "--dry-run"]);
+    let said = stdout(&out);
+    assert!(!said.contains('\u{1b}'), "{}", report(&out));
+    let rows: Vec<&str> = said
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("\u{2022} "))
+        .collect();
+    assert_eq!(rows.len(), 11, "{}", report(&out));
+    // A row is a size, its unit and the name.
+    let names: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.split_whitespace().nth(2))
+        .collect();
+    // The biggest first; the name that tried to move the cursor is spelled out.
+    let apps: Vec<String> = (4..=12).rev().map(|n| format!("app{n:02}")).collect();
+    assert_eq!(names[0], "\\u{1b}[2Jevil", "{}", report(&out));
+    assert_eq!(&names[1..10], &apps[..], "{}", report(&out));
+    // The three smallest are counted, not named.
+    assert!(rows[10].ends_with("  and 3 more"), "{}", report(&out));
+
+    // `--quiet` leaves the detail out, and `--json` has no use for it.
+    let quiet = home.dry_run_changes_nothing(&["--cache", "--dry-run", "--quiet"]);
+    assert!(!stdout(&quiet).contains('\u{2022}'), "{}", report(&quiet));
+    let json = home.dry_run_changes_nothing(&["--cache", "--dry-run", "--json"]);
+    let said = stdout(&json);
+    assert_eq!(said.trim_end().lines().count(), 1, "{}", report(&json));
+    assert!(!said.contains("app12"), "{}", report(&json));
+
+    // The list is for deciding, so a run that goes ahead does not print it.
+    let real = home.run_ok(&["--cache", "--yes"]);
+    assert!(!stdout(&real).contains('\u{2022}'), "{}", report(&real));
+    home.assert_removed(&[".cache/app12", ".cache/app01"], &real);
+}
+
 // ── Root and the environment ──
 
 /// Whether root is running this test. Only a root run cuts its environment down,

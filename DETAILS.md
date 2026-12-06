@@ -488,6 +488,11 @@ little larger than reported. Three exceptions: orphan removal, whose files are s
 filesystem; `fstrim`, which frees blocks on the device rather than measurable
 cache bytes; and Nix, which reports its own exact total (see below).
 
+A dry run of `--cache` names the ten biggest entries that would go, largest first,
+from the measurements the real run would act on, and counts the rest. Entries that
+take no space are left out of it. It is detail: `--quiet` omits it and `--json`
+does not carry it.
+
 Nix is the one case where the tool's own number beats measuring.
 `nix-collect-garbage` ends with `1576 store paths deleted, 454.8 MiB freed`,
 counted from each store path as it deletes it — exact, and unaffected by CoW or

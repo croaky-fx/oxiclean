@@ -40,6 +40,9 @@
   no password. Your home directory is written as `~` and the variables are listed
   by name, so the output can go into a bug report. `--json` gives the same as one
   document.
+- **`--cache --dry-run` names what would go.** The ten biggest entries are listed,
+  largest first, with what the rest come to, so you can see what takes the space
+  before you clean. `--quiet` leaves the list out.
 
 ### Changed
 - **`--update` shows what is new from a text the signature covers.** Each release
