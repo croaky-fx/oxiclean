@@ -897,6 +897,86 @@ mod tests {
         assert!(!ops.any());
     }
 
+    /// Each operation by itself, with its name.
+    fn each_alone() -> Vec<(&'static str, Ops)> {
+        let none = Ops::default();
+        vec![
+            (
+                "cache",
+                Ops {
+                    cache: true,
+                    ..none
+                },
+            ),
+            (
+                "packages",
+                Ops {
+                    packages: true,
+                    ..none
+                },
+            ),
+            (
+                "orphans",
+                Ops {
+                    orphans: true,
+                    ..none
+                },
+            ),
+            ("aur", Ops { aur: true, ..none }),
+            (
+                "flatpak",
+                Ops {
+                    flatpak: true,
+                    ..none
+                },
+            ),
+            ("snap", Ops { snap: true, ..none }),
+            (
+                "journal",
+                Ops {
+                    journal: true,
+                    ..none
+                },
+            ),
+            (
+                "trash",
+                Ops {
+                    trash: true,
+                    ..none
+                },
+            ),
+            (
+                "coredumps",
+                Ops {
+                    coredumps: true,
+                    ..none
+                },
+            ),
+            ("dev", Ops { dev: true, ..none }),
+            ("trim", Ops { trim: true, ..none }),
+        ]
+    }
+
+    #[test]
+    fn test_any_one_operation_is_something_to_do() {
+        for (name, ops) in each_alone() {
+            assert!(ops.any(), "{name} alone is an operation");
+        }
+        assert!(!Ops::default().any());
+    }
+
+    #[test]
+    fn test_what_asks_for_root_is_settled_operation_by_operation() {
+        // The cleaning of the user's own files runs as the user; every other
+        // operation reaches for root, and the password is asked for before the
+        // terminal is anyone else's.
+        let as_the_user = ["cache", "trash", "dev"];
+        for (name, ops) in each_alone() {
+            assert_eq!(ops.needs_sudo(), !as_the_user.contains(&name), "{name}");
+        }
+        assert!(!Ops::default().needs_sudo());
+    }
+
     // ── --skip: subtraction, validation, and the --all requirement ──
 
     #[test]
@@ -1071,6 +1151,27 @@ mod tests {
         assert_eq!(json_string("a\"b"), "\"a\\\"b\"");
         assert_eq!(json_string("a\\b"), "\"a\\\\b\"");
         assert_eq!(json_string("a\nb"), "\"a\\nb\"");
+    }
+
+    #[test]
+    fn test_json_string_writes_out_every_control_character_and_nothing_else() {
+        assert_eq!(json_string("a\rb\tc"), "\"a\\rb\\tc\"");
+        // What is below a space is written out. The space itself and everything
+        // above it, DEL and what is not ASCII included, stays as it was.
+        assert_eq!(json_string("\u{1}\u{1f}"), "\"\\u0001\\u001f\"");
+        assert_eq!(json_string(" ~\u{7f}é✓"), "\" ~\u{7f}é✓\"");
+        // Whatever goes in comes out as one string that reads back the same.
+        for text in [
+            "",
+            "plain",
+            "tab\tand\nnewline",
+            "q\"b\\s",
+            "\u{0}\u{8}\u{c}\u{1b}[2J",
+        ] {
+            let line = json_string(text);
+            let back: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(back, text, "{line}");
+        }
     }
 
     // ── The report and the exit status ──

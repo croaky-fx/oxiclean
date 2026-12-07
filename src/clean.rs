@@ -3041,6 +3041,62 @@ mod tests {
         assert!(!skipped_has_dev_cache(&[]));
     }
 
+    // ── Sizes, and the directories that are measured ──
+
+    #[test]
+    fn test_sizes_are_read_in_every_unit_the_tools_write() {
+        for (num, unit, bytes) in [
+            ("7", "", 7),
+            ("7", "B", 7),
+            ("1", "K", 1 << 10),
+            ("1", "KB", 1 << 10),
+            ("1", "KiB", 1 << 10),
+            ("1", "M", 1 << 20),
+            ("1", "MB", 1 << 20),
+            ("1", "MiB", 1 << 20),
+            ("1", "G", 1 << 30),
+            ("1", "GB", 1 << 30),
+            ("1", "GiB", 1 << 30),
+            ("1", "T", 1 << 40),
+            ("1", "TB", 1 << 40),
+            ("1", "TiB", 1 << 40),
+            ("2.5", "KiB", 2560),
+            ("2.3", "MiB", 2_411_724),
+            ("48.1", "M", 50_436_505),
+        ] {
+            assert_eq!(size_to_bytes(num, unit), Some(bytes), "{num} {unit}");
+        }
+        for (num, unit) in [("x", "M"), ("", "K"), ("1", "furlong"), ("1", "k")] {
+            assert_eq!(size_to_bytes(num, unit), None, "{num} {unit}");
+        }
+    }
+
+    #[test]
+    fn test_each_distribution_measures_the_directory_its_cleaning_empties() {
+        for (distro, dir) in [
+            (Distro::Arch, "/var/cache/pacman/pkg"),
+            (Distro::Debian, "/var/cache/apt/archives"),
+            (Distro::Suse, "/var/cache/zypp"),
+            (Distro::Void, "/var/cache/xbps"),
+            (Distro::Alpine, "/var/cache/apk"),
+            (Distro::Solus, "/var/cache/eopkg"),
+        ] {
+            assert_eq!(
+                pkg_cache_dir(&distro),
+                Some(PathBuf::from(dir)),
+                "{}",
+                distro.name()
+            );
+        }
+        // These two are worked out from the machine, and always come to an answer.
+        assert!(pkg_cache_dir(&Distro::Fedora).is_some());
+        assert!(pkg_cache_dir(&Distro::Gentoo).is_some());
+        // The rest have no package cache of their own to measure.
+        for distro in [Distro::Nix, Distro::Clear, Distro::Unknown] {
+            assert_eq!(pkg_cache_dir(&distro), None, "{}", distro.name());
+        }
+    }
+
     // ── What a dry run of --cache names ──
 
     fn entry(name: &str, size: u64) -> (PathBuf, u64, bool) {
