@@ -4645,6 +4645,134 @@ mod tests {
         println!("CHILD-RAN");
     }
 
+    // ── What the callers of the helpers are told ──
+
+    #[test]
+    fn test_the_switches_set_at_startup_are_what_the_rest_of_the_run_sees() {
+        const ME: &str =
+            "utils::tests::test_the_switches_set_at_startup_are_what_the_rest_of_the_run_sees";
+        if env::var_os(CHILD_ENV).is_none() {
+            let stdout = child_stdout(ME);
+            assert!(
+                stdout.contains("BEFORE quiet=false verbose=false privilege=Sudo"),
+                "{stdout}"
+            );
+            assert!(
+                stdout.contains("AFTER quiet=true verbose=true privilege=Doas"),
+                "{stdout}"
+            );
+            return;
+        }
+        let state = || {
+            format!(
+                "quiet={} verbose={} privilege={:?}",
+                is_quiet(),
+                is_verbose(),
+                current_privilege()
+            )
+        };
+        println!("BEFORE {}", state());
+        set_quiet(true);
+        set_verbose(true);
+        set_privilege(Privilege::Doas);
+        println!("AFTER {}", state());
+        println!("CHILD-RAN");
+    }
+
+    #[test]
+    fn test_a_run_answers_whether_the_tool_succeeded() {
+        // Through the caller's own PATH, as a run does.
+        assert!(run_user("sh", &["-c", "exit 0"]));
+        assert!(!run_user("sh", &["-c", "exit 3"]));
+        assert!(!run_user("oxiclean-no-such-tool", &[]));
+        assert!(run_user_quiet("sh", &["-c", "exit 0"]));
+        assert!(!run_user_quiet("sh", &["-c", "exit 3"]));
+        assert_eq!(
+            capture_checked("sh", &["-c", "echo found"]).as_deref(),
+            Some("found")
+        );
+        assert_eq!(capture_checked("sh", &["-c", "echo said; exit 3"]), None);
+        // Root needs nothing asked for it, and with no helper there is no one to ask.
+        assert!(acquire_privilege(Privilege::Root));
+        assert!(!acquire_privilege(Privilege::None));
+    }
+
+    #[test]
+    fn test_a_quiet_run_says_nothing_of_a_tool_that_worked_and_replays_one_that_did_not() {
+        const ME: &str = "utils::tests::test_a_quiet_run_says_nothing_of_a_tool_that_worked_and_replays_one_that_did_not";
+        if env::var_os(CHILD_ENV).is_none() {
+            let stdout = child_stdout(ME);
+            assert!(!stdout.contains("WORKED-CHATTER"), "{stdout}");
+            assert!(stdout.contains("FAILED-COMPLAINT"), "{stdout}");
+            assert!(stdout.contains("WORKED=true FAILED=false"), "{stdout}");
+            return;
+        }
+        let worked = run_quiet("sh", &["-c", "echo WORKED-CHATTER >&2"]);
+        let failed = run_quiet("sh", &["-c", "echo FAILED-COMPLAINT >&2; exit 1"]);
+        println!("WORKED={worked} FAILED={failed}");
+        println!("CHILD-RAN");
+    }
+
+    #[test]
+    fn test_a_process_is_root_when_what_it_creates_belongs_to_root() {
+        let dir = TestDir::new("who_am_i");
+        fs::write(dir.join("mine"), b"x").unwrap();
+        let owner = fs::metadata(dir.join("mine")).unwrap().uid();
+        assert_eq!(is_root(), owner == 0);
+    }
+
+    #[test]
+    fn test_the_home_directory_is_the_one_in_the_environment_when_it_is_usable() {
+        assert_eq!(home_dir(), usable_home(env::var("HOME").ok()));
+    }
+
+    #[test]
+    fn test_an_emptied_directory_that_is_not_there_is_nothing_but_one_that_cannot_be_listed_is_not()
+    {
+        let base = TestDir::new("empty_edge");
+        let none = Mounts::default();
+        let gone = empty_dir(&base.join("gone"), &none).unwrap();
+        assert_eq!((gone.freed, gone.tried, gone.failed), (0, 0, 0));
+        // A file where a directory was expected is another matter than nothing there.
+        fs::write(base.join("file"), b"x").unwrap();
+        assert!(empty_dir(&base.join("file"), &none).is_err());
+        assert!(empty_dir(&base.join("file/inside"), &none).is_err());
+    }
+
+    #[test]
+    fn test_a_directory_that_is_gone_is_removed_around_mounts_but_one_that_cannot_be_listed_is_not()
+    {
+        let base = TestDir::new("around_edge");
+        let none = Mounts::default();
+        let gone = remove_around_mounts(&base.join("gone"), &none).unwrap();
+        assert!(!gone.removed && gone.left.is_empty());
+        fs::write(base.join("file"), b"x").unwrap();
+        assert!(remove_around_mounts(&base.join("file"), &none).is_err());
+    }
+
+    #[test]
+    fn test_emptying_says_nothing_of_a_directory_that_is_not_there_and_reports_one_it_cannot_reach()
+    {
+        const ME: &str = "utils::tests::test_emptying_says_nothing_of_a_directory_that_is_not_there_and_reports_one_it_cannot_reach";
+        if env::var_os(CHILD_ENV).is_none() {
+            let stdout = child_stdout(ME);
+            assert!(stdout.contains("GONE-FAILURES=0"), "{stdout}");
+            assert!(stdout.contains("UNREACHABLE-FAILURES=1"), "{stdout}");
+            assert!(stdout.contains("Could not read "), "{stdout}");
+            return;
+        }
+        let base = TestDir::new("rm_edge");
+        fs::write(base.join("file"), b"x").unwrap();
+        let none = || Ok(Mounts::default());
+        let before = failure_count();
+        assert_eq!(rm_contents_with(&base.join("gone"), none()), 0);
+        println!("GONE-FAILURES={}", failure_count() - before);
+        let before = failure_count();
+        assert_eq!(rm_contents_with(&base.join("file/inside"), none()), 0);
+        println!("UNREACHABLE-FAILURES={}", failure_count() - before);
+        println!("CHILD-RAN");
+    }
+
     // ── Mounts: another file system is not part of the tree that holds it ──
     //
     // Nothing here mounts anything: a directory a test calls a mount point is an
@@ -5047,6 +5175,15 @@ mod tests {
         // Nothing there: nothing to empty, and no list or `find` is needed for that.
         let (done, calls) = sweep_run(&base.join("gone"), Sweep::Files, no_list(), false);
         assert!(done && calls.is_empty(), "{calls:?}");
+        // A path that cannot be looked at is not one that is not there.
+        fs::write(base.join("file"), b"x").unwrap();
+        let (done, calls) = sweep_run(
+            &base.join("file/inside"),
+            Sweep::Files,
+            Ok(Mounts::default()),
+            true,
+        );
+        assert!(!done && calls.is_empty(), "{calls:?}");
     }
 
     #[test]
