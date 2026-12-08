@@ -378,19 +378,36 @@ fn resolve_fedora_cache_dir(libdnf5_exists: bool, has_dnf: bool) -> PathBuf {
 /// to parsing make.conf, then to the modern default. The old pre-2.3.8 default
 /// was `/usr/portage/distfiles`, so we accept that only if it actually exists.
 fn gentoo_distdir() -> PathBuf {
-    if let Some(out) = utils::capture_trusted("portageq", &["distdir"]) {
+    let asked = utils::capture_trusted("portageq", &["distdir"]);
+    let make_conf = std::fs::read_to_string("/etc/portage/make.conf").unwrap_or_default();
+    resolve_distdir(
+        asked.as_deref(),
+        &make_conf,
+        Path::new("/usr/portage/distfiles").is_dir(),
+        Path::new("/var/cache/distfiles").is_dir(),
+    )
+}
+
+/// The choice behind [`gentoo_distdir`], with what the machine says handed in:
+/// what `portageq distdir` printed (`None` if it could not be run), the content
+/// of make.conf, and whether the old and the new default directory exist.
+fn resolve_distdir(
+    portageq: Option<&str>,
+    make_conf: &str,
+    legacy_exists: bool,
+    modern_exists: bool,
+) -> PathBuf {
+    if let Some(out) = portageq {
         let trimmed = out.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
-    let make_conf = std::fs::read_to_string("/etc/portage/make.conf").unwrap_or_default();
-    if let Some(dir) = parse_make_conf_var(&make_conf, "DISTDIR") {
+    if let Some(dir) = parse_make_conf_var(make_conf, "DISTDIR") {
         return PathBuf::from(dir);
     }
-    let legacy = PathBuf::from("/usr/portage/distfiles");
-    if legacy.is_dir() && !PathBuf::from("/var/cache/distfiles").is_dir() {
-        return legacy;
+    if legacy_exists && !modern_exists {
+        return PathBuf::from("/usr/portage/distfiles");
     }
     PathBuf::from("/var/cache/distfiles")
 }
@@ -685,6 +702,21 @@ fn protected_cache_names(
     helpers: &[AurHelper],
     aur_running: bool,
 ) -> Vec<String> {
+    let moved: Vec<String> = ["HF_HOME", "HF_HUB_CACHE"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok())
+        .collect();
+    protected_names(cache_base, helpers, aur_running, &moved)
+}
+
+/// [`protected_cache_names`] with the values of `HF_HOME` and `HF_HUB_CACHE`
+/// handed in, so that a test can give them without touching the environment.
+fn protected_names(
+    cache_base: &Path,
+    helpers: &[AurHelper],
+    aur_running: bool,
+    hf_places: &[String],
+) -> Vec<String> {
     let mut names: Vec<String> = all_protected_dirs().iter().map(|s| s.to_string()).collect();
     names.extend(
         helpers
@@ -692,23 +724,23 @@ fn protected_cache_names(
             .filter(|h| aur_running || h.clean.is_none())
             .map(|h| h.bin.to_string()),
     );
-    for var in ["HF_HOME", "HF_HUB_CACHE"] {
-        if let Ok(val) = std::env::var(var) {
-            if val.is_empty() {
-                continue;
-            }
-            if let Ok(rel) = PathBuf::from(&val).strip_prefix(cache_base) {
-                if let Some(first) = rel.components().next() {
-                    if let Some(s) = first.as_os_str().to_str() {
-                        if !names.iter().any(|n| n == s) {
-                            names.push(s.to_string());
-                        }
-                    }
-                }
+    for place in hf_places {
+        if let Some(entry) = entry_holding(cache_base, place) {
+            if !names.contains(&entry) {
+                names.push(entry);
             }
         }
     }
     names
+}
+
+/// The top-level entry of `cache_base` that `place`, a path the environment
+/// names, lies in. Nothing is named for the cache base itself, for a path
+/// outside it, or for one that is not absolute.
+fn entry_holding(cache_base: &Path, place: &str) -> Option<String> {
+    let inside = Path::new(place).strip_prefix(cache_base).ok()?;
+    let first = inside.components().next()?;
+    first.as_os_str().to_str().map(str::to_string)
 }
 
 /// Split the top-level entries of `cache_dir` into `(to_clean, protected)`,
@@ -774,24 +806,26 @@ fn skipped_has_hand_pruned_helper(skipped: &[String], helpers: &[AurHelper]) -> 
 /// one asks first. `--yes` is the answer for unattended runs; `--json` has no
 /// one to ask, so it needs `--yes` too.
 fn relocated_cache_allowed(cache: &Path, yes: bool) -> bool {
-    if yes {
-        return true;
-    }
-    if utils::is_json() {
-        utils::error(&format!(
-            "XDG_CACHE_HOME points to {}; not cleaned without --yes",
+    let answer = consent(yes, utils::is_json(), || {
+        utils::confirm(&format!(
+            "XDG_CACHE_HOME points to {}. Clean what is inside it? [y/N]:",
             cache.display()
-        ));
-        return false;
+        ))
+    });
+    match answer {
+        Consent::Given => true,
+        Consent::Refused => {
+            utils::skip("Left alone");
+            false
+        }
+        Consent::NoOneToAsk => {
+            utils::error(&format!(
+                "XDG_CACHE_HOME points to {}; not cleaned without --yes",
+                cache.display()
+            ));
+            false
+        }
     }
-    let ok = utils::confirm(&format!(
-        "XDG_CACHE_HOME points to {}. Clean what is inside it? [y/N]:",
-        cache.display()
-    ));
-    if !ok {
-        utils::skip("Left alone");
-    }
-    ok
 }
 
 pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: bool) -> u64 {
@@ -1326,7 +1360,8 @@ pub fn pkg_cache(
     freed
 }
 
-/// What may be done about the orphaned packages that were listed.
+/// What may be done about something that is only done with a yes: the orphaned
+/// packages that were listed, what is inside a cache that the environment moved.
 #[derive(Debug, PartialEq, Eq)]
 enum Consent {
     /// Go ahead: `--yes`, or a person said so.
@@ -1337,11 +1372,11 @@ enum Consent {
     NoOneToAsk,
 }
 
-/// Whether orphaned packages may be removed. `--yes` is the answer for
-/// unattended runs. `--json` has no one to ask, so it needs `--yes` too, as a
-/// moved cache does (see `relocated_cache_allowed`): the format of the output
-/// is no reason to remove packages. Otherwise a person is asked.
-fn orphans_consent(yes: bool, json: bool, ask: impl FnOnce() -> bool) -> Consent {
+/// Whether something that is only done with a yes may be done. `--yes` is the
+/// answer for unattended runs. `--json` has no one to ask, so it needs `--yes`
+/// too: the format of the output is no reason to remove anything. Otherwise a
+/// person is asked.
+fn consent(yes: bool, json: bool, ask: impl FnOnce() -> bool) -> Consent {
     if yes {
         Consent::Given
     } else if json {
@@ -1353,13 +1388,13 @@ fn orphans_consent(yes: bool, json: bool, ask: impl FnOnce() -> bool) -> Consent
     }
 }
 
-/// [`orphans_consent`] for a run: asks on the terminal, and says so when there
-/// was no one to ask, which is a step that was not done.
+/// [`consent`] for the orphaned packages of a run: asks on the terminal, and says
+/// so when there was no one to ask, which is a step that was not done.
 fn may_remove_orphans(yes: bool) -> bool {
-    let consent = orphans_consent(yes, utils::is_json(), || {
+    let answer = consent(yes, utils::is_json(), || {
         utils::confirm("Remove orphaned packages? [y/N]:")
     });
-    match consent {
+    match answer {
         Consent::Given => true,
         Consent::Refused => false,
         Consent::NoOneToAsk => {
@@ -3088,9 +3123,17 @@ mod tests {
                 distro.name()
             );
         }
-        // These two are worked out from the machine, and always come to an answer.
-        assert!(pkg_cache_dir(&Distro::Fedora).is_some());
-        assert!(pkg_cache_dir(&Distro::Gentoo).is_some());
+        // These two are worked out from the machine: one of the places dnf keeps
+        // its cache, and some directory for the distfiles.
+        let fedora = pkg_cache_dir(&Distro::Fedora).unwrap();
+        assert!(
+            ["/var/cache/libdnf5", "/var/cache/dnf", "/var/cache/yum"]
+                .iter()
+                .any(|dir| fedora == Path::new(dir)),
+            "{}",
+            fedora.display()
+        );
+        assert!(pkg_cache_dir(&Distro::Gentoo).unwrap().is_absolute());
         // The rest have no package cache of their own to measure.
         for distro in [Distro::Nix, Distro::Clear, Distro::Unknown] {
             assert_eq!(pkg_cache_dir(&distro), None, "{}", distro.name());
@@ -3245,20 +3288,51 @@ mod tests {
     #[test]
     fn test_hf_home_relocation_inside_cache_base_is_protected() {
         // If HF_HOME points at a non-default directory *inside* the cache base,
-        // that top-level entry must be protected too. We drive protected_cache_names
-        // with a synthesized value rather than mutating global env in a test.
-        let base = PathBuf::from("/home/u/.cache");
-        let relocated = base.join("my-models/hub");
-        // Simulate the strip_prefix logic protected_cache_names uses.
-        let rel = relocated.strip_prefix(&base).unwrap();
-        let first = rel
-            .components()
-            .next()
-            .unwrap()
-            .as_os_str()
-            .to_str()
-            .unwrap();
-        assert_eq!(first, "my-models");
+        // the top-level entry that holds it is protected too.
+        let base = Path::new("/home/u/.cache");
+        let holds = |place: &str| entry_holding(base, place);
+        for place in [
+            "/home/u/.cache/my-models/hub",
+            "/home/u/.cache/my-models",
+            "/home/u/.cache/my-models/",
+        ] {
+            assert_eq!(holds(place).as_deref(), Some("my-models"), "{place}");
+        }
+        // Not for the cache itself, for what lies outside it, for a name that
+        // only begins like it, or for a path that is not absolute.
+        for place in [
+            "/home/u/.cache",
+            "/home/u/.cache2/models",
+            "/home/u/models",
+            "/elsewhere/.cache/models",
+            "models/hub",
+            "",
+        ] {
+            assert_eq!(holds(place), None, "{place:?}");
+        }
+
+        let places: Vec<String> = [
+            "/home/u/.cache/my-models/hub",
+            "/elsewhere/hf",
+            "/home/u/.cache/huggingface/hub",
+            "",
+        ]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        let names = protected_names(base, &[], false, &places);
+        assert!(names.contains(&"my-models".to_string()));
+        assert!(!names.contains(&"elsewhere".to_string()));
+        // Spared already, so it is not named a second time.
+        assert_eq!(names.iter().filter(|n| *n == "huggingface").count(), 1);
+        // With nothing moved, only the usual names are spared.
+        assert_eq!(
+            protected_names(base, &[], false, &[]),
+            all_protected_dirs()
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -3304,13 +3378,30 @@ mod tests {
     }
 
     #[test]
-    fn test_gentoo_distdir_fallback() {
-        // When portageq is missing and make.conf is empty, must return the
-        // modern default, not the legacy /usr/portage/distfiles.
+    fn test_distdir_is_what_portage_says_then_make_conf_then_the_default() {
+        let modern = PathBuf::from("/var/cache/distfiles");
+        let legacy = PathBuf::from("/usr/portage/distfiles");
+        let conf = "# DISTDIR=/commented\nDISTDIR=\"/from/make.conf\"\n";
+        // Portage's own answer comes first, whatever make.conf says.
         assert_eq!(
-            pkg_cache_dir(&Distro::Gentoo),
-            Some(PathBuf::from("/var/cache/distfiles"))
+            resolve_distdir(Some("/srv/dist\n"), conf, true, true),
+            PathBuf::from("/srv/dist")
         );
+        // With nothing from portage, not run or nothing printed, make.conf answers.
+        for silent in [None, Some(""), Some(" \n")] {
+            assert_eq!(
+                resolve_distdir(silent, conf, false, false),
+                PathBuf::from("/from/make.conf"),
+                "{silent:?}"
+            );
+        }
+        // When neither says, the modern default is the one, and the old
+        // directory only while it is the one that exists.
+        assert_eq!(resolve_distdir(None, "", false, false), modern);
+        assert_eq!(resolve_distdir(None, "", true, true), modern);
+        assert_eq!(resolve_distdir(None, "", false, true), modern);
+        assert_eq!(resolve_distdir(None, "", true, false), legacy);
+        assert_eq!(resolve_distdir(Some(" "), "", false, false), modern);
     }
 
     #[test]
@@ -4105,7 +4196,8 @@ odd-notes          1.0           8      latest/stable    pub           redisable
 
     /// Re-run the test `name` in a child process with `mode` in `OXI_CHILD` and
     /// `stdin` on its standard input, and return the markers it wrote to stderr
-    /// (report modules print to stdout only through the helpers in utils).
+    /// (report modules print to stdout only through the helpers in utils),
+    /// followed by what it printed on stdout.
     /// Whether the output is JSON is a switch that can be set once per process.
     fn run_child(name: &str, mode: &str, stdin: &str) -> String {
         use std::io::Write;
@@ -4132,7 +4224,7 @@ odd-notes          1.0           8      latest/stable    pub           redisable
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "child failed:\n{stdout}\n{stderr}");
         assert!(stderr.contains("CHILD-RAN"), "child never ran:\n{stderr}");
-        stderr.into_owned()
+        format!("{stderr}\n{stdout}")
     }
 
     #[test]
@@ -4179,16 +4271,62 @@ odd-notes          1.0           8      latest/stable    pub           redisable
     }
 
     #[test]
-    fn test_orphans_are_removed_on_a_yes_or_an_answer_and_never_on_json_alone() {
+    fn test_what_needs_a_yes_is_done_on_a_yes_or_an_answer_and_never_on_json_alone() {
         let nobody = || -> bool { panic!("there is no one to ask") };
         // --yes is the answer, whatever the output looks like.
-        assert_eq!(orphans_consent(true, false, nobody), Consent::Given);
-        assert_eq!(orphans_consent(true, true, nobody), Consent::Given);
+        assert_eq!(consent(true, false, nobody), Consent::Given);
+        assert_eq!(consent(true, true, nobody), Consent::Given);
         // --json alone has no one to ask, and is not a yes.
-        assert_eq!(orphans_consent(false, true, nobody), Consent::NoOneToAsk);
+        assert_eq!(consent(false, true, nobody), Consent::NoOneToAsk);
         // Otherwise a person is asked, and what they say is the answer.
-        assert_eq!(orphans_consent(false, false, || true), Consent::Given);
-        assert_eq!(orphans_consent(false, false, || false), Consent::Refused);
+        assert_eq!(consent(false, false, || true), Consent::Given);
+        assert_eq!(consent(false, false, || false), Consent::Refused);
+    }
+
+    #[test]
+    fn test_a_moved_cache_is_asked_about_on_a_terminal_and_json_is_not_taken_for_a_yes() {
+        const ME: &str = "clean::tests::test_a_moved_cache_is_asked_about_on_a_terminal_and_json_is_not_taken_for_a_yes";
+        let moved = Path::new("/data/cache");
+        match std::env::var("OXI_CHILD").as_deref() {
+            Err(_) => {
+                // On a terminal a person is asked, and what they say is the answer;
+                // `--yes` is not asked about.
+                let plain = run_child(ME, "plain", "n\ny\n");
+                assert!(plain.contains("SAID-NO=false SAID-YES=true"), "{plain}");
+                assert!(plain.contains("WITH-YES=true FAILURES=0"), "{plain}");
+                // A no is acknowledged, a yes is not.
+                assert_eq!(plain.matches("Left alone").count(), 1, "{plain}");
+                // With `--json` there is no one to ask, whatever is on the input:
+                // without `--yes` nothing is cleaned, and that is said as a failure.
+                let json = run_child(ME, "json", "y\ny\n");
+                assert!(json.contains("WITHOUT-YES=false FAILURES=1"), "{json}");
+                assert!(json.contains("WITH-YES=true"), "{json}");
+            }
+            Ok("plain") => {
+                let said_no = relocated_cache_allowed(moved, false);
+                let said_yes = relocated_cache_allowed(moved, false);
+                let before = utils::failure_count();
+                let with_yes = relocated_cache_allowed(moved, true);
+                eprintln!("SAID-NO={said_no} SAID-YES={said_yes}");
+                eprintln!(
+                    "WITH-YES={with_yes} FAILURES={}",
+                    utils::failure_count() - before
+                );
+                eprintln!("CHILD-RAN");
+            }
+            Ok("json") => {
+                utils::set_json(true);
+                let before = utils::failure_count();
+                let without_yes = relocated_cache_allowed(moved, false);
+                eprintln!(
+                    "WITHOUT-YES={without_yes} FAILURES={}",
+                    utils::failure_count() - before
+                );
+                eprintln!("WITH-YES={}", relocated_cache_allowed(moved, true));
+                eprintln!("CHILD-RAN");
+            }
+            Ok(other) => panic!("unknown mode {other}"),
+        }
     }
 
     #[test]
