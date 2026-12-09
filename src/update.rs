@@ -1312,6 +1312,27 @@ mod tests {
     }
 
     #[test]
+    fn test_query_owner_owned_on_exit_zero() {
+        // `true` exits 0 for any args: a package manager that owns the file.
+        if utils::resolve_trusted("true").is_some() {
+            let r = query_owner("true", &[], Path::new("/tmp/whatever"));
+            assert!(matches!(r, Ownership::Owned));
+        }
+    }
+
+    #[test]
+    fn test_the_agent_names_the_program_and_the_downloads_come_from_github_over_https() {
+        assert_eq!(
+            user_agent(),
+            format!("oxiclean/{}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            download_base(),
+            format!("https://github.com/{REPO}/releases/download")
+        );
+    }
+
+    #[test]
     fn test_query_owner_unexpected_exit_is_errored() {
         // An installed tool exiting with neither 0 (owned) nor 1 (cleanly
         // not-owned) must be Errored, so managed_by fails closed.

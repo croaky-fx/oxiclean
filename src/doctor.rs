@@ -607,6 +607,80 @@ mod tests {
 
     // ── What is safe to paste ──
 
+    /// A machine as the report is made of it, without looking at the real one.
+    fn machine(distro: Distro, has_nix: bool) -> SystemInfo {
+        SystemInfo {
+            pretty_name: "Test OS".to_string(),
+            distro,
+            aur_helpers: Vec::new(),
+            has_flatpak: false,
+            has_snap: false,
+            has_nix,
+            privilege: Privilege::Sudo,
+            disk_type: DiskType::SSD,
+        }
+    }
+
+    #[test]
+    fn test_the_facts_say_what_was_detected_and_look_for_nix_only_where_it_is_alongside() {
+        let names = |facts: &Facts| facts.tools.iter().map(|tool| tool.name).collect::<Vec<_>>();
+        let alongside = gather(&machine(Distro::Arch, true), &[], &[]);
+        assert_eq!(alongside.name, "Test OS");
+        assert_eq!(alongside.distro, "Arch Linux");
+        assert_eq!(alongside.package_manager, "pacman");
+        assert_eq!(alongside.root_disk, "SSD");
+        assert_eq!(alongside.privilege, "sudo");
+        assert_eq!(alongside.as_root, utils::is_root());
+        assert!(alongside.nix.is_some());
+        assert!(names(&alongside).contains(&"nix"));
+        // Not where nix is not there, and not twice where it is the distribution.
+        let without = gather(&machine(Distro::Arch, false), &[], &[]);
+        assert!(without.nix.is_none());
+        assert!(!names(&without).contains(&"nix"));
+        let on_nixos = gather(&machine(Distro::Nix, true), &[], &[]);
+        assert!(!names(&on_nixos).contains(&"nix"));
+        let collectors = names(&on_nixos)
+            .iter()
+            .filter(|name| **name == "nix-collect-garbage")
+            .count();
+        assert_eq!(collectors, 1);
+        // What `main` took out of root's environment is passed on.
+        let cut = gather(
+            &machine(Distro::Arch, false),
+            &[PathBuf::from("/opt/bin")],
+            &[OsString::from("LD_PRELOAD")],
+        );
+        assert_eq!(cut.path_left_out, ["/opt/bin"]);
+        assert_eq!(cut.env_removed, ["LD_PRELOAD"]);
+    }
+
+    #[test]
+    fn test_a_disk_and_a_privilege_are_named_as_the_report_names_them() {
+        for (disk, label) in [
+            (DiskType::NVMe, "NVMe"),
+            (DiskType::SSD, "SSD"),
+            (DiskType::HDD, "HDD"),
+            (DiskType::Unknown, "unknown"),
+        ] {
+            assert_eq!(disk_label(disk), label);
+        }
+        for (privilege, label) in [
+            (Privilege::Root, "root"),
+            (Privilege::Sudo, "sudo"),
+            (Privilege::Doas, "doas"),
+            (Privilege::None, "none"),
+        ] {
+            assert_eq!(privilege_label(privilege), label);
+        }
+    }
+
+    #[test]
+    fn test_a_heading_stands_on_a_line_of_its_own() {
+        let mut out = String::new();
+        heading(&mut out, "Machine");
+        assert_eq!(out, "\nMachine\n");
+    }
+
     #[test]
     fn test_the_home_directory_is_written_as_a_tilde() {
         let home = Some("/home/ann");

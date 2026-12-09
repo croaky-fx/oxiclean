@@ -192,16 +192,22 @@ pub fn distro() -> Distro {
 /// Get PRETTY_NAME from /etc/os-release
 pub fn pretty_name() -> String {
     fs::read_to_string("/etc/os-release")
-        .ok()
-        .and_then(|c| {
-            c.lines().find(|l| l.starts_with("PRETTY_NAME=")).map(|l| {
-                // Same quoting caveat as distro_from_str: PRETTY_NAME may be
-                // wrapped in either `"..."` or `'...'` per the os-release spec.
-                l.strip_prefix("PRETTY_NAME=")
-                    .unwrap_or("")
-                    .trim_matches(|c: char| c == '"' || c == '\'')
-                    .to_string()
-            })
+        .map(|content| pretty_name_from_str(&content))
+        .unwrap_or_else(|_| "Unknown Linux".into())
+}
+
+/// The PRETTY_NAME in the content of an os-release file, without its quotes, or
+/// "Unknown Linux" when there is none. Pure, like [`distro_from_str`].
+pub fn pretty_name_from_str(content: &str) -> String {
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+        // Same quoting caveat as distro_from_str: PRETTY_NAME may be
+        // wrapped in either `"..."` or `'...'` per the os-release spec.
+        .map(|value| {
+            value
+                .trim_matches(|c: char| c == '"' || c == '\'')
+                .to_string()
         })
         .unwrap_or_else(|| "Unknown Linux".into())
 }
@@ -752,6 +758,90 @@ mod tests {
         assert_eq!(distro_from_str(content), Distro::Gentoo);
     }
 
+    #[test]
+    fn test_every_distribution_is_named_and_has_its_package_manager() {
+        for (distro, name, manager) in [
+            (Distro::Arch, "Arch Linux", "pacman"),
+            (Distro::Debian, "Debian/Ubuntu", "apt"),
+            (Distro::Fedora, "Fedora/RHEL", "dnf/yum"),
+            (Distro::Suse, "openSUSE/SLES", "zypper"),
+            (Distro::Nix, "NixOS", "nix"),
+            (Distro::Void, "Void Linux", "xbps"),
+            (Distro::Alpine, "Alpine Linux", "apk"),
+            (Distro::Gentoo, "Gentoo", "portage"),
+            (Distro::Solus, "Solus", "eopkg"),
+            (Distro::Clear, "Clear Linux", "swupd"),
+            (Distro::Unknown, "Unknown", "N/A"),
+        ] {
+            assert_eq!(distro.name(), name);
+            assert_eq!(distro.pkg_manager(), manager, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_each_id_finds_its_distribution() {
+        for (id, distro) in [
+            ("arch", Distro::Arch),
+            ("cachyos", Distro::Arch),
+            ("debian", Distro::Debian),
+            ("ubuntu", Distro::Debian),
+            ("fedora", Distro::Fedora),
+            ("rocky", Distro::Fedora),
+            ("sles", Distro::Suse),
+            ("suse", Distro::Suse),
+            ("opensuse-slowroll", Distro::Suse),
+            ("nixos", Distro::Nix),
+            ("void", Distro::Void),
+            ("alpine", Distro::Alpine),
+            ("postmarketos", Distro::Alpine),
+            ("gentoo", Distro::Gentoo),
+            ("funtoo", Distro::Gentoo),
+            ("calculate", Distro::Gentoo),
+            ("solus", Distro::Solus),
+            ("clear-linux-os", Distro::Clear),
+        ] {
+            assert_eq!(distro_from_str(&format!("ID={id}\n")), distro, "ID={id}");
+        }
+    }
+
+    #[test]
+    fn test_a_derivative_is_found_through_any_one_of_the_names_it_is_like() {
+        for (like, distro) in [
+            ("arch", Distro::Arch),
+            ("debian", Distro::Debian),
+            ("ubuntu", Distro::Debian),
+            ("fedora", Distro::Fedora),
+            ("rhel", Distro::Fedora),
+            ("rhel fedora", Distro::Fedora),
+            ("suse", Distro::Suse),
+        ] {
+            let content = format!("ID=somenewthing\nID_LIKE=\"{like}\"\n");
+            assert_eq!(distro_from_str(&content), distro, "ID_LIKE={like}");
+        }
+    }
+
+    #[test]
+    fn test_the_pretty_name_is_read_without_its_quotes() {
+        assert_eq!(
+            pretty_name_from_str("PRETTY_NAME=\"Arch Linux\"\n"),
+            "Arch Linux"
+        );
+        assert_eq!(
+            pretty_name_from_str("ID=gentoo\nPRETTY_NAME='Gentoo Linux'\n"),
+            "Gentoo Linux"
+        );
+        assert_eq!(pretty_name_from_str("PRETTY_NAME=Plain\n"), "Plain");
+        assert_eq!(
+            pretty_name_from_str("PRETTY_NAME=\"It's Linux\"\n"),
+            "It's Linux"
+        );
+        assert_eq!(
+            pretty_name_from_str("NAME=\"Arch Linux\"\n"),
+            "Unknown Linux"
+        );
+        assert_eq!(pretty_name_from_str(""), "Unknown Linux");
+    }
+
     // ── smoke tests for live detection (no panic) ──
 
     #[test]
@@ -855,6 +945,13 @@ mod tests {
     }
 
     #[test]
+    fn test_a_trailing_p_is_not_a_partition() {
+        assert_eq!(extract_block_name("/dev/nvme0n1p"), "nvme0n1p");
+        assert_eq!(extract_block_name("/dev/mmcblk0p"), "mmcblk0p");
+        assert_eq!(extract_block_name("/dev/nvme0n1p2"), "nvme0n1");
+    }
+
+    #[test]
     fn test_extract_block_name_empty() {
         // Empty / unparseable input must not panic and must round-trip cleanly.
         assert_eq!(extract_block_name(""), "");
@@ -931,6 +1028,34 @@ proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
         let mounts = "proc /proc proc rw 0 0\n";
         assert_eq!(path_is_readonly_in(mounts, "/usr"), None);
         assert_eq!(path_is_readonly_in("", "/usr"), None);
+    }
+
+    #[test]
+    fn test_readonly_the_more_specific_mount_wins_whatever_the_order() {
+        // /usr listed before /: the shorter mount does not take its place.
+        let mounts = "\
+/dev/sda4 /usr ext4 ro,relatime 0 0
+/dev/sda2 / ext4 rw,relatime 0 0
+";
+        assert_eq!(path_is_readonly_in(mounts, "/usr"), Some(true));
+        // The same mount point twice: the later one is what is mounted there.
+        let over = "\
+/dev/sda4 /usr ext4 ro 0 0
+tmpfs /usr tmpfs rw 0 0
+";
+        assert_eq!(path_is_readonly_in(over, "/usr"), Some(false));
+    }
+
+    #[test]
+    fn test_readonly_a_line_needs_its_options_and_no_more() {
+        // Four fields are enough: device, mount point, type, options.
+        assert_eq!(
+            path_is_readonly_in("tmpfs /usr tmpfs ro\n", "/usr"),
+            Some(true)
+        );
+        // Fewer are not a mount.
+        assert_eq!(path_is_readonly_in("tmpfs /usr tmpfs\n", "/usr"), None);
+        assert_eq!(path_is_readonly_in("garbage\n", "/usr"), None);
     }
 
     #[test]
