@@ -3877,6 +3877,28 @@ mod tests {
             shown("\u{1b}[31mred\u{1b}[2J\u{1b}[0m"),
             "\u{1b}[31mred\\u{1b}[2J\u{1b}[0m"
         );
+        // A color is passed on as far as its `m` and no further.
+        assert_eq!(
+            shown("\u{1b}[1;2;3;4;5;6;7;8;9m\u{1b}]0;title\u{7}"),
+            "\u{1b}[1;2;3;4;5;6;7;8;9m\\u{1b}]0;title\\u{7}"
+        );
+    }
+
+    #[test]
+    fn test_a_color_is_as_long_as_its_brackets_numbers_and_letter() {
+        assert_eq!(color_sequence_len("\u{1b}[m"), Some(3));
+        assert_eq!(color_sequence_len("\u{1b}[0m"), Some(4));
+        assert_eq!(color_sequence_len("\u{1b}[31mred"), Some(5));
+        assert_eq!(color_sequence_len("\u{1b}[1;38;5;208mx"), Some(13));
+        // Sixty-four digits and semicolons are the most there can be.
+        let longest = format!("\u{1b}[{}m", "1".repeat(64));
+        assert_eq!(color_sequence_len(&longest), Some(2 + 64 + 1));
+        let too_long = format!("\u{1b}[{}m", "1".repeat(65));
+        assert_eq!(color_sequence_len(&too_long), None);
+        // Not colors: another letter, no letter, no bracket, no escape.
+        for other in ["\u{1b}[2J", "\u{1b}[31", "\u{1b}31m", "[31m", "plain", ""] {
+            assert_eq!(color_sequence_len(other), None, "{other:?}");
+        }
     }
 
     #[test]
@@ -4714,11 +4736,42 @@ mod tests {
     }
 
     #[test]
+    fn test_a_step_ends_with_what_it_freed_unless_it_freed_nothing_and_failed() {
+        const ME: &str =
+            "utils::tests::test_a_step_ends_with_what_it_freed_unless_it_freed_nothing_and_failed";
+        if env::var_os(CHILD_ENV).is_none() {
+            let stdout = child_stdout(ME);
+            // Nothing failed and nothing was freed: the line says so. A failure
+            // took it away, unless something was freed.
+            assert_eq!(stdout.matches("Freed ").count(), 2, "{stdout}");
+            assert!(stdout.contains("Freed 0 B"), "{stdout}");
+            assert!(stdout.contains("Freed 5 B"), "{stdout}");
+            return;
+        }
+        say_freed(0, failure_count());
+        let mark = failure_count();
+        error("something went wrong");
+        say_freed(0, mark);
+        say_freed(5, mark);
+        println!("CHILD-RAN");
+    }
+
+    #[test]
     fn test_a_process_is_root_when_what_it_creates_belongs_to_root() {
         let dir = TestDir::new("who_am_i");
         fs::write(dir.join("mine"), b"x").unwrap();
         let owner = fs::metadata(dir.join("mine")).unwrap().uid();
         assert_eq!(is_root(), owner == 0);
+    }
+
+    #[test]
+    fn test_nothing_is_cut_down_and_nothing_is_named_when_root_is_not_running() {
+        // Both change the environment of the process, and only for root.
+        if is_root() {
+            return;
+        }
+        assert!(harden_path_for_root().is_empty());
+        assert!(drop_env_unsafe_for_root().is_empty());
     }
 
     #[test]
