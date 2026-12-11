@@ -799,6 +799,12 @@ fn skipped_has_hand_pruned_helper(skipped: &[String], helpers: &[AurHelper]) -> 
     })
 }
 
+/// Whether `--cache` says that a helper's cache was left for `--aur`: a helper
+/// that is pruned by hand was spared, and `--aur` is not running in this run.
+fn aur_cache_left_for_aur(aur_running: bool, skipped: &[String], helpers: &[AurHelper]) -> bool {
+    !aur_running && skipped_has_hand_pruned_helper(skipped, helpers)
+}
+
 /// A cache the user moved with `XDG_CACHE_HOME` is a directory we know nothing
 /// about except that the environment says to empty it. A wrong value there is
 /// the one way this operation destroys more than a cache, and no check can tell
@@ -910,7 +916,7 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
     // is not running, because it stores state (aura's snapshots) that only that
     // section knows how to step around. Say so, or `--cache` looks like it
     // silently ignored a directory.
-    if !aur_running && skipped_has_hand_pruned_helper(&skipped, helpers) {
+    if aur_cache_left_for_aur(aur_running, &skipped, helpers) {
         utils::skip("AUR helper cache skipped — clean it with --aur");
     }
 
@@ -1012,24 +1018,34 @@ fn say_preview(sized: &[(PathBuf, u64, bool)]) {
     if utils::is_quiet() {
         return;
     }
-    let preview = preview_of(sized, PREVIEW_ENTRIES);
-    for (path, size) in &preview.biggest {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        utils::plain(&format!(
-            "      \u{2022} {:>10}  {name}",
-            utils::format_size(*size)
-        ));
+    for line in preview_lines(sized, PREVIEW_ENTRIES) {
+        utils::plain(&line);
     }
+}
+
+/// What [`say_preview`] writes, a line at a time: `named` entries and, when there
+/// are more than that, one for the rest.
+fn preview_lines(sized: &[(PathBuf, u64, bool)], named: usize) -> Vec<String> {
+    let preview = preview_of(sized, named);
+    let mut lines: Vec<String> = preview
+        .biggest
+        .iter()
+        .map(|(path, size)| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            format!("      \u{2022} {:>10}  {name}", utils::format_size(*size))
+        })
+        .collect();
     if preview.more > 0 {
-        utils::plain(&format!(
+        lines.push(format!(
             "      \u{2022} {:>10}  and {} more",
             utils::format_size(preview.more_size),
             preview.more
         ));
     }
+    lines
 }
 
 /// Remove the entries chosen from a cache, but only while the cache is still the
@@ -4101,6 +4117,146 @@ odd-notes          1.0           8      latest/stable    pub           redisable
         assert!(ran(DiskType::NVMe));
         // Not knowing is not a reason to skip it, as in the other path.
         assert!(ran(DiskType::Unknown));
+    }
+
+    #[test]
+    fn test_the_hint_to_use_aur_is_for_a_helper_pruned_by_hand_that_was_spared() {
+        let helper = |bin, clean| crate::detect::AurHelper {
+            bin,
+            clean,
+            deep_clean: None,
+            prune_dirs: &[],
+            prune_dirs_deep: &[],
+        };
+        let aura = helper("aura", None);
+        let paru = helper("paru", Some(&["-Sc"][..]));
+        let spared = |name: &str| vec![name.to_string()];
+        // Spared, and --aur is not going to clean it.
+        assert!(aur_cache_left_for_aur(false, &spared("aura"), &[aura]));
+        // --aur is running, so it is not left for later.
+        assert!(!aur_cache_left_for_aur(true, &spared("aura"), &[aura]));
+        // A helper with a command of its own is not held back by --cache.
+        assert!(!aur_cache_left_for_aur(false, &spared("paru"), &[paru]));
+        // Nothing of the helper was spared.
+        assert!(!aur_cache_left_for_aur(false, &spared("other"), &[aura]));
+        assert!(!aur_cache_left_for_aur(false, &[], &[aura, paru]));
+    }
+
+    #[test]
+    fn test_a_preview_counts_the_rest_only_when_there_is_a_rest() {
+        let entry = |name: &str, size: u64| (PathBuf::from(format!("/c/{name}")), size, true);
+        let row = |size: u64, name: &str| {
+            format!("      \u{2022} {:>10}  {name}", utils::format_size(size))
+        };
+        let mut sized = vec![entry("a", 4096), entry("b", 8192), entry("empty", 0)];
+        // As many entries as are named: all are named, and nothing is left to count.
+        assert_eq!(preview_lines(&sized, 2), [row(8192, "b"), row(4096, "a")]);
+        // One more than that: it is counted, with its size.
+        sized.push(entry("c", 1024));
+        assert_eq!(
+            preview_lines(&sized, 2),
+            [
+                row(8192, "b"),
+                row(4096, "a"),
+                format!(
+                    "      \u{2022} {:>10}  and 1 more",
+                    utils::format_size(1024)
+                )
+            ]
+        );
+        // Nothing to name.
+        assert!(preview_lines(&[], 2).is_empty());
+        assert!(preview_lines(&[entry("empty", 0)], 2).is_empty());
+    }
+
+    /// A helper that is cleaned by running the shell commands given, for a test.
+    fn helper_running(clean: &str, deep: Option<&str>) -> crate::detect::AurHelper {
+        fn leaked(script: &str) -> &'static [&'static str] {
+            let script: &'static str = Box::leak(script.to_string().into_boxed_str());
+            Box::leak(Box::new(["-c", script]))
+        }
+        crate::detect::AurHelper {
+            bin: "sh",
+            clean: Some(leaked(clean)),
+            deep_clean: deep.map(leaked),
+            prune_dirs: &[],
+            prune_dirs_deep: &[],
+        }
+    }
+
+    #[test]
+    fn test_a_helper_with_a_command_is_left_to_clean_its_own_cache() {
+        use std::fs;
+        let d = TestDir::new("helper_command");
+        let cache = d.join("paru");
+        let data: Vec<u8> = (0..64 * 1024u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::create_dir_all(cache.join("clone")).unwrap();
+        fs::write(cache.join("clone/pkg"), &data).unwrap();
+
+        // What the command removes is what is counted as freed.
+        let helper = helper_running(&format!("rm -rf '{}'/clone", cache.display()), None);
+        let freed = clean_helper_at(Ok(cache.clone()), &helper, false, true);
+        assert!(freed >= 64 * 1024, "freed {freed}");
+        assert!(!cache.join("clone").exists());
+
+        // A command that fails frees nothing, and the deep one behind it is not tried.
+        fs::create_dir_all(cache.join("clone")).unwrap();
+        fs::write(cache.join("clone/pkg"), &data).unwrap();
+        let marker = d.join("deep-ran");
+        let deep = format!("touch '{}'", marker.display());
+        let helper = helper_running("exit 3", Some(&deep));
+        assert_eq!(clean_helper_at(Ok(cache.clone()), &helper, true, true), 0);
+        assert!(
+            !marker.exists(),
+            "the deep command ran after a failed clean"
+        );
+        assert!(cache.join("clone/pkg").exists());
+    }
+
+    #[test]
+    fn test_a_deep_clean_runs_when_asked_for_and_not_on_a_yes_alone() {
+        use std::fs;
+        let d = TestDir::new("helper_deep");
+        let cache = d.join("paru");
+        fs::create_dir_all(&cache).unwrap();
+        let marker = d.join("deep-ran");
+        let deep = format!("touch '{}'", marker.display());
+        let helper = helper_running("true", Some(&deep));
+        // `--yes` makes a run non-interactive: it does not go deep by itself.
+        clean_helper_at(Ok(cache.clone()), &helper, false, true);
+        assert!(!marker.exists());
+        clean_helper_at(Ok(cache.clone()), &helper, true, true);
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn test_a_failed_deep_clean_is_reported_and_a_good_one_is_not() {
+        const ME: &str = "clean::tests::test_a_failed_deep_clean_is_reported_and_a_good_one_is_not";
+        match std::env::var("OXI_CHILD").as_deref() {
+            Err(_) => {
+                let good = run_child(ME, "good", "");
+                assert!(good.contains("FAILURES=0"), "{good}");
+                assert!(good.contains("sh \u{2014} already clean"), "{good}");
+                // The failure has its line, and nothing contradicts it.
+                let bad = run_child(ME, "bad", "");
+                assert!(bad.contains("FAILURES=1"), "{bad}");
+                assert!(!bad.contains("already clean"), "{bad}");
+            }
+            Ok(mode @ ("good" | "bad")) => {
+                let d = TestDir::new("deep_child");
+                let cache = d.join("sh");
+                std::fs::create_dir_all(&cache).unwrap();
+                let deep = if mode == "good" { "true" } else { "exit 1" };
+                let helper = helper_running("true", Some(deep));
+                let before = utils::failure_count();
+                let freed = clean_helper_at(Ok(cache), &helper, true, true);
+                eprintln!("FREED={freed} FAILURES={}", utils::failure_count() - before);
+                eprintln!("CHILD-RAN");
+            }
+            Ok(other) => panic!("unknown mode {other}"),
+        }
     }
 
     #[test]
