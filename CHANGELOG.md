@@ -54,6 +54,15 @@
   1.9.0 still print them, marked as unsigned.
 
 ### Fixed
+- **openSUSE: `--orphans` removes only what is left over.** It used to remove every
+  installed package that none of the enabled repositories offers: software from a
+  repository that was removed or is switched off, RPMs installed from a file, packages
+  the distribution stopped shipping. It now takes what zypper calls unneeded, the
+  dependencies that nothing installed needs any more, which is what `autoremove` takes
+  on Debian and Fedora, and names those packages before it asks. A package with `Name` in
+  its name, such as `perl-Sub-Name`, was skipped; it is listed like any other. What only
+  the removed packages needed is unneeded once they are gone, so the run tells you when
+  there is more and `--orphans` lists it.
 - **`--cache` no longer deletes data that applications keep in `~/.cache`.** Some of
   what lives there can't be rebuilt. A JetBrains IDE stores its Local History in
   `~/.cache/JetBrains`, the record that lets you roll a file back without a commit.

@@ -2337,15 +2337,39 @@ const ARCH_PACMAN: &str = r#"echo "pacman $*" >> "$FAKE_LOG"
 case "$1" in -Qdtq) printf 'foo\nbar\n' ;; esac
 "#;
 
-/// A zypper that knows two orphans and writes down what it is asked.
-const SUSE_ZYPPER: &str = r#"echo "zypper $*" >> "$FAKE_LOG"
-case "$1" in
-  packages) printf 'S | Repository | Name | Version | Arch\n--+------------+------+---------+-------\ni | repo | foo | 1.0 | x86_64\ni | repo | bar | 2.0 | x86_64\n' ;;
-esac
-"#;
+/// What `zypper packages --unneeded` prints for two packages: two lines before
+/// the table, the table, and nothing after it.
+const SUSE_TABLE: &str = "Loading repository data...\nReading installed packages...\n\n\
+S  | Repository | Name | Version | Arch\n\
+---+------------+------+---------+-------\n\
+i  | repo       | foo  | 1.0     | x86_64\n\
+i+ | repo       | bar  | 2.0     | x86_64\n";
+
+/// What it prints when there are none.
+const SUSE_NONE: &str =
+    "Loading repository data...\nReading installed packages...\nNo packages found.\n";
+
+/// A zypper that prints `before` when it is asked for the unneeded packages, and
+/// `after` once something has been removed, and writes down what it is asked. It
+/// is not asked for `--orphaned`, which lists what no repository offers:
+/// software somebody installed, not what is left over. A test that sees that
+/// asked has the wrong list.
+fn suse_zypper(before: &str, after: &str) -> String {
+    let say = |listing: &str| format!("printf '{}'", listing.replace('\n', "\\n"));
+    format!(
+        "echo \"zypper $*\" >> \"$FAKE_LOG\"\n\
+         case \"$1 $2\" in\n\
+         \"remove -y\") : > \"$FAKE_LOG.removed\" ;;\n\
+         \"packages --unneeded\")\n  if [ -e \"$FAKE_LOG.removed\" ]; then {after}; else {before}; fi ;;\n\
+         esac\n",
+        before = say(before),
+        after = say(after),
+    )
+}
 
 const ARCH_REMOVAL: &str = "pacman -Rns --noconfirm foo bar";
-const SUSE_REMOVAL: &str = "zypper remove -y --clean-deps foo bar";
+const SUSE_LISTING: &str = "zypper packages --unneeded";
+const SUSE_REMOVAL: &str = "zypper remove -y foo bar";
 
 fn arch_machine(name: &str) -> Machine {
     let machine = Machine::new(name, "ID=arch\nPRETTY_NAME=\"Arch Linux\"\n");
@@ -2354,11 +2378,17 @@ fn arch_machine(name: &str) -> Machine {
 }
 
 fn suse_machine(name: &str) -> Machine {
+    suse_machine_with(name, SUSE_TABLE, SUSE_NONE)
+}
+
+/// An openSUSE whose zypper says `before` of the unneeded packages, and `after`
+/// once something has been removed.
+fn suse_machine_with(name: &str, before: &str, after: &str) -> Machine {
     let machine = Machine::new(
         name,
         "ID=opensuse-tumbleweed\nID_LIKE=\"opensuse suse\"\nPRETTY_NAME=\"openSUSE Tumbleweed\"\n",
     );
-    machine.tool("zypper", SUSE_ZYPPER);
+    machine.tool("zypper", &suse_zypper(before, after));
     machine
 }
 
@@ -2386,7 +2416,7 @@ fn test_json_alone_removes_no_orphans_and_says_so() {
     let Some(out) = machine.run(&["--orphans", "--json"], "y\ny\n") else {
         return;
     };
-    assert_not_removed_for_want_of_a_yes(&out, &machine, "zypper packages --orphaned");
+    assert_not_removed_for_want_of_a_yes(&out, &machine, SUSE_LISTING);
 }
 
 #[test]
@@ -2412,9 +2442,15 @@ fn test_yes_removes_the_orphans_with_json_or_without() {
             return;
         };
         assert!(out.status.success(), "{flags:?}: {}", report(&out));
+        // The second listing is the one after the removal, which finds nothing.
         assert_eq!(
             machine.calls(),
-            ["zypper packages --orphaned", SUSE_REMOVAL],
+            [SUSE_LISTING, SUSE_REMOVAL, SUSE_LISTING],
+            "{flags:?}: {}",
+            report(&out)
+        );
+        assert!(
+            !text(&out.stdout).contains("more package"),
             "{flags:?}: {}",
             report(&out)
         );
@@ -2451,6 +2487,110 @@ fn test_a_dry_run_asks_nothing_and_removes_nothing() {
     };
     assert!(out.status.success(), "{}", report(&out));
     assert_eq!(machine.calls(), ["pacman -Qdtq"], "{}", report(&out));
+}
+
+#[test]
+fn test_a_dry_run_on_opensuse_names_the_orphans_and_removes_nothing() {
+    let machine = suse_machine("orphans_suse_dry_run");
+    let Some(out) = machine.run(&["--orphans", "--dry-run"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert!(out.status.success(), "{shown}");
+    let said = text(&out.stdout);
+    assert!(said.contains("Found 2 orphan(s)"), "{shown}");
+    assert!(said.contains("foo") && said.contains("bar"), "{shown}");
+    assert_eq!(machine.calls(), [SUSE_LISTING], "{shown}");
+}
+
+#[test]
+fn test_the_orphans_are_named_before_a_person_is_asked() {
+    for (machine, listing) in [
+        (arch_machine("orphans_named_arch"), "pacman -Qdtq"),
+        (suse_machine("orphans_named_suse"), SUSE_LISTING),
+    ] {
+        let Some(out) = machine.run(&["--orphans"], "n\n") else {
+            return;
+        };
+        let shown = report(&out);
+        assert!(out.status.success(), "{shown}");
+        let said = text(&out.stdout);
+        let question = said.find("Remove orphaned packages?").expect(&shown);
+        for name in ["foo", "bar"] {
+            let at = said
+                .find(name)
+                .unwrap_or_else(|| panic!("{name} is not named:\n{shown}"));
+            assert!(at < question, "{name} comes after the question:\n{shown}");
+        }
+        assert_eq!(machine.calls(), [listing], "{shown}");
+    }
+}
+
+#[test]
+fn test_a_package_with_name_in_its_name_is_an_orphan_like_any_other() {
+    let table = "Loading repository data...\nReading installed packages...\n\n\
+S  | Repository | Name           | Version  | Arch\n\
+---+------------+----------------+----------+-------\n\
+i  | repo       | perl-Sub-Name  | 0.27-1.1 | noarch\n\
+i  | repo       | libNameServer1 | 1.0      | x86_64\n";
+    let machine = suse_machine_with("orphans_suse_names", table, SUSE_NONE);
+    let Some(out) = machine.run(&["--orphans", "--yes"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert!(out.status.success(), "{shown}");
+    let said = text(&out.stdout);
+    assert!(said.contains("Found 2 orphan(s)"), "{shown}");
+    assert!(
+        said.contains("perl-Sub-Name") && said.contains("libNameServer1"),
+        "{shown}"
+    );
+    assert_eq!(
+        machine.calls(),
+        [
+            SUSE_LISTING,
+            "zypper remove -y perl-Sub-Name libNameServer1",
+            SUSE_LISTING
+        ],
+        "{shown}"
+    );
+}
+
+#[test]
+fn test_nothing_unneeded_on_opensuse_is_no_orphans_and_no_removal() {
+    let machine = suse_machine_with("orphans_suse_none", SUSE_NONE, SUSE_NONE);
+    let Some(out) = machine.run(&["--orphans", "--yes"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(text(&out.stdout).contains("No orphans found"), "{shown}");
+    assert_eq!(machine.calls(), [SUSE_LISTING], "{shown}");
+}
+
+#[test]
+fn test_what_is_unneeded_only_after_a_removal_is_pointed_out_and_left_alone() {
+    // The list is one layer deep: what only the removed packages needed is
+    // unneeded when they are gone, and is not named until it is.
+    let more = "Loading repository data...\nReading installed packages...\n\n\
+S | Repository | Name | Version | Arch\n\
+--+------------+------+---------+-------\n\
+i | repo       | baz  | 1       | noarch\n";
+    let machine = suse_machine_with("orphans_suse_layers", SUSE_TABLE, more);
+    let Some(out) = machine.run(&["--orphans", "--yes"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        text(&out.stdout).contains("1 more package(s) are unneeded now"),
+        "{shown}"
+    );
+    assert_eq!(
+        machine.calls(),
+        [SUSE_LISTING, SUSE_REMOVAL, SUSE_LISTING],
+        "{shown}"
+    );
 }
 
 // What Gentoo's distfiles are asked about when eclean is not installed. `eclean

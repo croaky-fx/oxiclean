@@ -84,7 +84,7 @@ Resolution is applied to every gate that a shadowed binary could subvert, not
 just to execution:
 
 - **`capture_trusted`** for output we act on: `pacman -Qdtq` and
-  `zypper packages --orphaned` produce the package list fed to a privileged
+  `zypper packages --unneeded` produce the package list fed to a privileged
   removal. A shadowed binary there does not need root itself — it just has to
   name packages, and we delete them.
 - **`which_trusted`** for availability checks that gate privileged branches, so
@@ -507,6 +507,18 @@ openSUSE (`zypper clean --all` also wipes `raw/` and `solv/`) and Solus
 (`eopkg delete-cache` also clears `archives/`). Gentoo's `DISTDIR` is resolved
 via `portageq distdir`, then `make.conf`, then the default — `eclean` reads the
 live portage config, so assuming the path was wrong for anyone who overrides it.
+
+Orphans are what the package manager itself calls left over. On openSUSE that is
+`zypper packages --unneeded`: installed as a dependency, and needed by nothing that is
+installed now, which is what `autoremove` takes on Debian and Fedora. It is not
+`--orphaned`, which lists every installed package that no enabled repository offers:
+software from a repository that was removed or is switched off, an RPM installed from a
+file, a package the distribution stopped shipping. With the repositories off that is
+nearly the whole system. The names are printed before anything is asked, and the removal
+is exactly those names. The list is one layer deep, since what only those packages
+needed is unneeded only once they are gone, so the run says how many more there are
+after a removal and `--orphans` lists them. The table is read by its shape, the rows
+under the rule, and never by the words in its header.
 
 Helper output is captured rather than inherited, so the report reads as a report.
 A command that **fails** replays its stderr under the error line, and

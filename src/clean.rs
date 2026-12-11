@@ -1420,6 +1420,79 @@ fn may_remove_orphans(yes: bool) -> bool {
     }
 }
 
+/// "Found N orphan(s):" and the names under it, one to a line: what a person
+/// reads before they are asked whether to remove them.
+fn show_orphans<S: AsRef<str>>(pkgs: &[S]) {
+    utils::info(&format!("Found {} orphan(s):", pkgs.len()));
+    for pkg in pkgs {
+        utils::plain(&format!("      {} {}", "\u{2022}".dimmed(), pkg.as_ref()));
+    }
+}
+
+/// The rule under the header of a zypper table: dashes, and a plus where one
+/// column ends and the next begins.
+fn is_zypper_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.contains('+') && line.chars().all(|c| c == '-' || c == '+')
+}
+
+/// The names in the table that `zypper packages` prints: a header row, a rule
+/// under it, and a row for each package with its status (`i` for an installed
+/// one), repository, name, version and architecture between bars.
+///
+/// The table is found by its shape and not by what it says. A row is a line under
+/// the rule that has as many columns as the rule and an installed status, and the
+/// name is in its third column. The header is never read, so what language it is
+/// in does not matter, and a package with "Name" in its name, `perl-Sub-Name`, is
+/// a package. What zypper prints around the table ("Loading repository data...",
+/// "No packages found.") names nothing. A package listed twice is one.
+fn zypper_table_names(listing: &str) -> Vec<String> {
+    let mut lines = listing.lines();
+    let Some(rule) = lines.find(|line| is_zypper_rule(line)) else {
+        return Vec::new();
+    };
+    let columns = rule.matches('+').count() + 1;
+    let mut names: Vec<String> = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        if cells.len() != columns || !cells[0].starts_with('i') {
+            continue;
+        }
+        let Some(name) = cells.get(2).copied().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        if !names.iter().any(|seen| seen == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// The packages that `zypper packages --unneeded` lists: installed as
+/// dependencies, and needed by nothing that is installed now. `None` when zypper
+/// could not be asked, which has been said.
+///
+/// This is what apt and dnf take with `autoremove`. It is not what
+/// `zypper packages --orphaned` lists: that is every installed package that no
+/// enabled repository offers, which is software from a repository that was
+/// removed or is switched off, an RPM installed from a file, a package the
+/// distribution stopped shipping. None of it is left over, and with the
+/// repositories off it is nearly everything.
+///
+/// A zypper that is locked by another zypper or by YaST prints nothing on stdout
+/// either: that is not "no orphans".
+fn zypper_unneeded() -> Option<Vec<String>> {
+    match utils::list_trusted(
+        "zypper",
+        &["packages", "--unneeded"],
+        utils::WhenEmpty::Exit0,
+    ) {
+        utils::Listing::Found(out) => Some(zypper_table_names(&out)),
+        utils::Listing::Nothing => Some(Vec::new()),
+        utils::Listing::Failed => None,
+    }
+}
+
 pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
     utils::section("Orphaned Packages");
 
@@ -1458,10 +1531,7 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
                 }
             };
             let pkgs: Vec<&str> = out.lines().collect();
-            utils::info(&format!("Found {} orphan(s):", pkgs.len()));
-            for p in &pkgs {
-                utils::plain(&format!("      {} {}", "\u{2022}".dimmed(), p));
-            }
+            show_orphans(&pkgs);
             if dry_run {
                 utils::info("[DRY RUN] Would remove above packages");
                 return 0;
@@ -1509,58 +1579,36 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
         }
 
         Distro::Suse => {
-            // A zypper that is locked by another zypper or by YaST prints nothing
-            // on stdout either: that is not "no orphans".
-            let out = match utils::list_trusted(
-                "zypper",
-                &["packages", "--orphaned"],
-                utils::WhenEmpty::Exit0,
-            ) {
-                utils::Listing::Found(out) => out,
-                utils::Listing::Nothing => {
-                    utils::success("No orphans found");
-                    return 0;
-                }
-                utils::Listing::Failed => {
-                    utils::error(
-                        "Could not list orphaned packages (zypper packages --orphaned failed)",
-                    );
-                    return 0;
-                }
-            };
-            if !out.contains('|') {
-                utils::success("No orphans found");
+            let Some(pkgs) = zypper_unneeded() else {
+                utils::error(
+                    "Could not list orphaned packages (zypper packages --unneeded failed)",
+                );
                 return 0;
-            }
-            let pkgs: Vec<String> = out
-                .lines()
-                .filter(|l| l.contains('|') && !l.contains("---") && !l.contains("Name"))
-                .filter_map(|l| {
-                    let cols: Vec<&str> = l.split('|').map(|s| s.trim()).collect();
-                    if cols.len() >= 3 {
-                        Some(cols[2].to_string())
-                    } else {
-                        None
-                    }
-                })
-                .filter(|n| !n.is_empty())
-                .collect();
-
+            };
             if pkgs.is_empty() {
                 utils::success("No orphans found");
                 return 0;
             }
-            utils::info(&format!("Found {} orphan(s)", pkgs.len()));
+            show_orphans(&pkgs);
             if dry_run {
                 utils::info("[DRY RUN] Would remove above packages");
                 return 0;
             }
             if may_remove_orphans(yes) {
-                let pkg_refs: Vec<&str> = pkgs.iter().map(|s| s.as_str()).collect();
-                let mut args: Vec<&str> = vec!["remove", "-y", "--clean-deps"];
-                args.extend(&pkg_refs);
+                // Exactly the packages that were shown, and no more: what only
+                // they needed is not named anywhere a person looked.
+                let mut args: Vec<&str> = vec!["remove", "-y"];
+                args.extend(pkgs.iter().map(String::as_str));
                 if utils::sudo("zypper", &args) {
                     utils::success("Orphans removed");
+                    // The list is one layer deep: a package that only the ones
+                    // just removed needed is unneeded now, and was not before.
+                    let more = zypper_unneeded().map_or(0, |left| left.len());
+                    if more > 0 {
+                        utils::info(&format!(
+                            "{more} more package(s) are unneeded now. Run --orphans again to see them"
+                        ));
+                    }
                 } else {
                     utils::error("Failed to remove orphans");
                 }
@@ -4117,6 +4165,96 @@ odd-notes          1.0           8      latest/stable    pub           redisable
         assert!(ran(DiskType::NVMe));
         // Not knowing is not a reason to skip it, as in the other path.
         assert!(ran(DiskType::Unknown));
+    }
+
+    #[test]
+    fn test_the_names_are_read_from_the_third_column_of_zypper_s_table() {
+        let listing = "\
+Loading repository data...
+Reading installed packages...
+
+S  | Repository              | Name           | Version    | Arch
+---+-------------------------+----------------+------------+-------
+i  | openSUSE-Tumbleweed-Oss | libevent-2_1-7 | 2.1.13-1.2 | x86_64
+i+ | (System Packages)       | python3-bar    | 4.5-2.3    | noarch
+il | repo                    | libfoo1        | 1.2.3-1.1  | x86_64
+";
+        assert_eq!(
+            zypper_table_names(listing),
+            ["libevent-2_1-7", "python3-bar", "libfoo1"]
+        );
+    }
+
+    #[test]
+    fn test_the_header_is_never_read_and_no_package_is_taken_for_it() {
+        // "Name" in a package's name, or as its name, is a row like any other.
+        let listing = "\
+S | Repository | Name | Version | Arch
+--+------------+------+---------+-------
+i | repo | perl-Sub-Name | 0.27-1.1 | noarch
+i | repo | libNameServer1 | 1 | x86_64
+i | repo | Name | 1 | noarch
+i | repo | build---tools | 1 | x86_64
+";
+        assert_eq!(
+            zypper_table_names(listing),
+            ["perl-Sub-Name", "libNameServer1", "Name", "build---tools"]
+        );
+        // And what the header says does not matter: it is the line over the rule.
+        let german = "\
+Z | Quelle | Paket | Version | Arch
+--+--------+-------+---------+-----
+i | repo   | foo   | 1       | x86_64
+";
+        assert_eq!(zypper_table_names(german), ["foo"]);
+    }
+
+    #[test]
+    fn test_what_is_not_a_row_of_the_table_names_nothing() {
+        for listing in [
+            "",
+            "\n\n",
+            "Loading repository data...\nReading installed packages...\nNo packages found.\n",
+            // A header and a rule, and no row.
+            "S | Repository | Name | Version | Arch\n--+------------+------+---------+-------\n",
+            // Rows without the table they would belong to.
+            "i | repo | libfoo1 | 1 | x86_64\n",
+            // A rule has a plus in it: dashes alone are not one.
+            "-----\ni | repo | libfoo1 | 1 | x86_64\n",
+            // Two columns have no third.
+            "--+--\ni | libfoo1\n",
+        ] {
+            assert!(zypper_table_names(listing).is_empty(), "{listing:?}");
+        }
+    }
+
+    #[test]
+    fn test_only_an_installed_row_with_all_its_columns_is_a_package() {
+        let listing = "\
+S | Repository | Name | Version | Arch
+--+------------+------+---------+-------
+i | repo | kept | 1 | x86_64
+v | repo | other-version | 1 | x86_64
+  | repo | not-installed | 1 | x86_64
+i | repo | too-few | 1
+i | repo | too-many | 1 | x86_64 | extra
+i | repo |   | 1 | x86_64
+a notice that has no bars
+i | repo | last | 1 | x86_64
+";
+        assert_eq!(zypper_table_names(listing), ["kept", "last"]);
+    }
+
+    #[test]
+    fn test_a_package_listed_twice_is_one_package() {
+        let listing = "\
+S | Repository | Name | Version | Arch
+--+------------+------+---------+-------
+i | repo | libfoo | 1 | x86_64
+i | repo | bar | 1 | noarch
+i | other | libfoo | 2 | x86_64
+";
+        assert_eq!(zypper_table_names(listing), ["libfoo", "bar"]);
     }
 
     #[test]
