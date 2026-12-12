@@ -1326,10 +1326,7 @@ pub fn dir_size_in(path: &Path, mounts: &Mounts) -> u64 {
 /// `sudo` is going to remove is measured with [`dir_size_in`] too: root takes it
 /// out, whoever it belongs to.
 pub fn dir_size_removable(path: &Path, mounts: &Mounts) -> u64 {
-    match own_uid() {
-        Some(me) if me != 0 => tree_size(path, mounts, Some(&owned_by_the_user)),
-        _ => tree_size(path, mounts, None),
-    }
+    tree_size(path, mounts, Some(&owned_by_the_user))
 }
 
 /// The walk of [`dir_size_in`] and [`dir_size_removable`]. With `others`, a
@@ -1372,8 +1369,8 @@ fn tree_size(path: &Path, mounts: &Mounts, others: Option<Ours<'_>>) -> u64 {
                 continue;
             }
             if ft.is_dir() {
-                // Looked at only for a user, and only a directory: root pays
-                // nothing for it.
+                // Only a directory is looked at, and only when something is to be
+                // left out.
                 if let Some(ours) = others {
                     if entry
                         .metadata()
@@ -1570,8 +1567,13 @@ fn own_uid() -> Option<u32> {
 /// particular and removes what it can reach, and a user that cannot be named is
 /// not told apart from the others, so for both a failure to remove is a failure.
 fn owned_by_the_user(_path: &Path, md: &fs::Metadata) -> bool {
-    match own_uid() {
-        Some(me) if me != 0 => md.uid() == me,
+    is_the_users(own_uid(), md.uid())
+}
+
+/// Whether what the user `owner` owns is the user's, for a run by `me`.
+fn is_the_users(me: Option<u32>, owner: u32) -> bool {
+    match me {
+        Some(me) if me != 0 => owner == me,
         _ => true,
     }
 }
@@ -1612,8 +1614,8 @@ fn remove_entry_as(
     ours: Ours<'_>,
 ) -> io::Result<Removal> {
     if mounts.is_mount_point(path) {
+        // It stays as it is, so nothing of it is removed.
         return Ok(Removal {
-            removed: false,
             left: vec![path.to_path_buf()],
             ..Removal::default()
         });
@@ -5534,6 +5536,152 @@ mod tests {
             return;
         }
         assert_eq!(dir_size_removable(Path::new("/etc"), &Mounts::default()), 0);
+    }
+
+    #[test]
+    fn test_what_is_kept_for_another_user_is_named_only_when_detail_is_asked_for() {
+        const ME: &str = "utils::tests::test_what_is_kept_for_another_user_is_named_only_when_detail_is_asked_for";
+        if env::var_os(CHILD_ENV).is_none() {
+            let stdout = child_stdout(ME);
+            let (plain, detailed) = stdout.split_once("ASKED-FOR\n").expect(&stdout);
+            assert!(!plain.contains("belongs to another user"), "{stdout}");
+            let first = detailed
+                .find("Kept /c/a: it belongs to another user")
+                .expect(&stdout);
+            let second = detailed
+                .find("Kept /c/b: it belongs to another user")
+                .expect(&stdout);
+            assert!(first < second, "{stdout}");
+            // What an emptied directory reports says it too.
+            assert!(
+                detailed.contains("Kept /d/Shelly: it belongs to another user"),
+                "{stdout}"
+            );
+            return;
+        }
+        let paths = [PathBuf::from("/c/b"), PathBuf::from("/c/a")];
+        let emptied = Emptied {
+            foreign: vec![PathBuf::from("/d/Shelly")],
+            ..Emptied::default()
+        };
+        mention_foreign(&paths);
+        emptied.mention_left();
+        println!("ASKED-FOR");
+        set_verbose(true);
+        mention_foreign(&paths);
+        emptied.mention_left();
+        println!("CHILD-RAN");
+    }
+
+    #[test]
+    fn test_root_and_an_unknown_user_take_everything_to_be_theirs() {
+        // A user has what is theirs, and nothing of anyone else's, root's included.
+        assert!(is_the_users(Some(1000), 1000));
+        assert!(!is_the_users(Some(1000), 0));
+        assert!(!is_the_users(Some(1000), 1001));
+        // Root removes what it can reach, whoever owns it, and a user that
+        // cannot be named is not told apart from the others.
+        assert!(is_the_users(Some(0), 0));
+        assert!(is_the_users(Some(0), 1000));
+        assert!(is_the_users(None, 0));
+        assert!(is_the_users(None, 1000));
+    }
+
+    #[test]
+    fn test_an_entry_that_is_gone_when_it_is_looked_at_is_not_kept_and_not_an_error() {
+        let base = TestDir::new("gone_when_looked_at");
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+        let none = Mounts::default();
+        let gone = left_to_others(&base.join("gone"), false, &none, &all_theirs, denied());
+        assert_eq!(gone.unwrap(), Removal::default());
+        // One that cannot be looked at for another reason is the failure it was.
+        let odd = Path::new(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"a\0b"));
+        let failure = left_to_others(odd, false, &none, &all_theirs, denied());
+        assert_eq!(failure.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn test_only_a_refusal_for_want_of_permission_is_looked_at_again() {
+        let base = TestDir::new("not_a_refusal");
+        put(&base.join("file"), 100);
+        // Said to be a directory, it is not one: that is an error of its own, and
+        // whose it is makes no difference.
+        let outcome = remove_entry_as(&base.join("file"), true, &Mounts::default(), &all_theirs);
+        let why = outcome.unwrap_err();
+        assert_ne!(why.kind(), io::ErrorKind::PermissionDenied);
+        assert!(base.join("file").exists());
+    }
+
+    #[test]
+    fn test_the_walk_around_another_user_s_files_empties_a_tree_of_ours_whole() {
+        let base = TestDir::new("around_others_plain");
+        put(&base.join("entry/a"), 100);
+        put(&base.join("entry/sub/b"), 100);
+        put(&base.join("entry/sub/deeper/c"), 100);
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let removal =
+            remove_around_others(&base.join("entry"), &Mounts::default(), &all_ours, denied)
+                .unwrap();
+        assert!(removal.removed, "{removal:?}");
+        assert!(removal.foreign.is_empty() && removal.left.is_empty());
+        assert_eq!(removal.kept, 0);
+        // The directory goes with what was in it, as nothing in it stayed.
+        assert!(!base.join("entry").exists());
+    }
+
+    #[test]
+    fn test_what_stays_with_others_adds_up_across_the_entries_of_a_tree() {
+        if is_root() {
+            return; // root can remove anything
+        }
+        let base = TestDir::new("around_others_kept");
+        let entry = base.join("entry");
+        put(&entry.join("f1"), 5000);
+        put(&entry.join("f2"), 7000);
+        // Nothing can be unlinked from `entry`, and the files in it are not ours.
+        chmod(&entry, 0o555);
+        let only_the_entry = |path: &Path, _: &fs::Metadata| path == entry.as_path();
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let removal = remove_around_others(&entry, &Mounts::default(), &only_the_entry, denied);
+        chmod(&entry, 0o755);
+
+        let removal = removal.unwrap();
+        let mut foreign = removal.foreign.clone();
+        foreign.sort();
+        assert_eq!(foreign, vec![entry.join("f1"), entry.join("f2")]);
+        assert_eq!(
+            removal.kept,
+            on_disk(&entry.join("f1")) + on_disk(&entry.join("f2"))
+        );
+        // `entry` stays with what is in it.
+        assert!(entry.join("f1").exists() && entry.join("f2").exists());
+    }
+
+    #[test]
+    fn test_what_stays_with_others_adds_up_around_a_mount_too() {
+        if is_root() {
+            return;
+        }
+        let base = TestDir::new("around_mounts_kept");
+        let top = base.join("top");
+        put(&top.join("f1"), 5000);
+        put(&top.join("f2"), 7000);
+        put(&top.join("m/keep"), 100);
+        let m = top.join("m");
+        chmod(&top, 0o555);
+        let ours = |path: &Path, _: &fs::Metadata| path == top.as_path() || path == m.as_path();
+        let removal = remove_around_mounts(&top, &Mounts::of(&[&m]), &ours);
+        chmod(&top, 0o755);
+
+        let removal = removal.unwrap();
+        assert_eq!(removal.left, vec![m.clone()]);
+        let mut foreign = removal.foreign.clone();
+        foreign.sort();
+        assert_eq!(foreign, vec![top.join("f1"), top.join("f2")]);
+        assert_eq!(
+            removal.kept,
+            on_disk(&top.join("f1")) + on_disk(&top.join("f2"))
+        );
     }
 
     #[test]
