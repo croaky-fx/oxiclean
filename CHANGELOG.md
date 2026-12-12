@@ -412,11 +412,10 @@
   `install.sh` sees a release before `scripts/sign-release.sh` has signed it on the
   maintainer's machine. A preflight job runs before the four builds: the tag must
   equal the `Cargo.toml` version, `minisign.pub` must hold a key, and the build
-  must be able to verify the certificates of the hosts `--update` talks to (the
-  ignored tests `release_builds_must_ship_an_update_key` and
-  `release_builds_must_verify_the_hosts_they_update_from`). The second needs the
-  network: without it, a build whose TLS roots do not cover GitHub would pass every
-  test and ship a release that can neither update itself nor be updated.
+  must be able to verify the certificates of the hosts `--update` talks to (two
+  tests that only a release runs check the last two). The check of the hosts needs
+  the network: without it, a build whose TLS roots do not cover GitHub would pass
+  every test and ship a release that can neither update itself nor be updated.
   The signing script works on a draft only, refuses a release that is already
   published, and always asks before it signs. `scripts/test-sign-release.sh` runs
   it against throwaway keys and a fake `gh`, and CI runs that.
@@ -436,8 +435,8 @@
   distfiles on Gentoo) and the checks on root run end to end against stand-in
   tools that write down what they were asked. They skip where a user cannot have a
   namespace or `/usr` cannot be made writable.
-- The results of `run`, `run_user`, `run_quiet`, `elevate`, `sudo` and their
-  variants are `#[must_use]`: a command whose outcome is ignored no longer compiles.
+- The functions that start a program return a result that has to be used: a command
+  whose outcome is ignored no longer compiles.
 
 ## [1.8.0] - 2026-08-27
 
