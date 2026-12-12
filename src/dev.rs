@@ -747,7 +747,7 @@ fn scan_maven(path: Option<PathBuf>) -> Option<DevCache> {
     let size: u64 = read_maven_repo(&real)
         .fetched
         .iter()
-        .map(|dir| utils::dir_size_in(dir, &mounts))
+        .map(|dir| utils::dir_size_removable(dir, &mounts))
         .sum();
     (size > 0).then_some(DevCache {
         name: "maven (.m2)",
@@ -804,7 +804,7 @@ fn clean_maven_with(path: &Path, mounts: std::io::Result<Mounts>) -> u64 {
     let repo = read_maven_repo(&root);
     let mut emptied = utils::Emptied::default();
     for dir in &repo.fetched {
-        let size = utils::dir_size_in(dir, &mounts);
+        let size = utils::dir_size_removable(dir, &mounts);
         emptied.add(dir, size, utils::remove_entry(dir, true, &mounts));
     }
     prune_empty_parents(&repo.fetched, &root);

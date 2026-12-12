@@ -764,7 +764,8 @@ fn partition_cache_entries(cache_dir: &Path, protected: &[String]) -> (Vec<PathB
 
 /// Size of a cache entry: follows the same symlink/dir/file rules as
 /// `utils::rm_contents` so the "freed" tally matches what's actually removed,
-/// which leaves out what is mounted inside it.
+/// which leaves out what is mounted inside it and what another user's
+/// directories hold that this user cannot take out.
 ///
 /// One `symlink_metadata` call answers all three questions (symlink? dir? size?).
 /// The `is_symlink()`/`is_dir()`/`metadata()` chain it replaced re-resolved the
@@ -773,7 +774,7 @@ fn entry_size(p: &Path, mounts: &Mounts) -> u64 {
     match std::fs::symlink_metadata(p) {
         // Left as it is, so nothing of it is freed (see `utils::remove_entry`).
         Ok(_) if mounts.is_mount_point(p) => 0,
-        Ok(md) if md.is_dir() => utils::dir_size_in(p, mounts),
+        Ok(md) if md.is_dir() => utils::dir_size_removable(p, mounts),
         Ok(md) => utils::footprint_of(&md),
         Err(_) => 0,
     }
@@ -927,19 +928,29 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
     // thousands of small files), so walking it to total up and then re-walking
     // each entry to attribute freed bytes made the most expensive step in the
     // run cost exactly double — very noticeable on a spinning disk.
+    //
+    // What another user owns and shut us out of is not ours to clean, whatever
+    // made it (a program run with sudo does): removing it fails whatever is done,
+    // so it is not measured, counted or tried.
+    let mut theirs: Vec<PathBuf> = Vec::new();
     let sized: Vec<(PathBuf, u64, bool)> = to_clean
         .into_iter()
-        .map(|p| {
+        .filter_map(|p| {
             let md = std::fs::symlink_metadata(&p).ok();
+            if md.as_ref().is_some_and(|m| utils::is_shut_to_us(m, &p)) {
+                theirs.push(p);
+                return None;
+            }
             // A symlink is unlinked, never descended into — matching entry_size.
             let is_real_dir = md
                 .as_ref()
                 .map(|m| m.is_dir() && !m.is_symlink())
                 .unwrap_or(false);
             let size = entry_size(&p, &mounts);
-            (p, size, is_real_dir)
+            Some((p, size, is_real_dir))
         })
         .collect();
+    utils::mention_foreign(&theirs);
 
     let clean_size: u64 = sized.iter().map(|(_, size, _)| size).sum();
     if clean_size == 0 {

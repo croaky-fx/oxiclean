@@ -54,6 +54,13 @@
   1.9.0 still print them, marked as unsigned.
 
 ### Fixed
+- **`--cache` leaves what belongs to another user alone, without an error.** A
+  program run with `sudo` or `pkexec` can leave a root-owned directory in your own
+  cache (a package manager's front end makes `~/.cache/Shelly` that way). You cannot
+  remove it, and no flag changes that, yet the run counted it as a failure. Such
+  entries are now left as they are, the rest of the cache is cleaned as before, and
+  `--verbose` names what was left. The dev-tool caches and the other directories
+  oxiclean empties treat them the same way.
 - **openSUSE: `--orphans` removes only what is left over.** It used to remove every
   installed package that none of the enabled repositories offers: software from a
   repository that was removed or is switched off, RPMs installed from a file, packages

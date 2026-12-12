@@ -1315,10 +1315,34 @@ pub fn footprint_of(md: &fs::Metadata) -> u64 {
 ///
 /// Iterative so a deep tree cannot overflow the stack.
 pub fn dir_size_in(path: &Path, mounts: &Mounts) -> u64 {
+    tree_size(path, mounts, None)
+}
+
+/// What removing `path` frees when this process removes it itself, as with a
+/// user's cache: [`dir_size_in`], without what is in a directory of another
+/// user's that only that user can write to. It cannot be removed, so it is not
+/// freed either, and a dry run that counted it would promise more than the run
+/// frees. For root this is [`dir_size_in`], since root can remove it. What
+/// `sudo` is going to remove is measured with [`dir_size_in`] too: root takes it
+/// out, whoever it belongs to.
+pub fn dir_size_removable(path: &Path, mounts: &Mounts) -> u64 {
+    match own_uid() {
+        Some(me) if me != 0 => tree_size(path, mounts, Some(&owned_by_the_user)),
+        _ => tree_size(path, mounts, None),
+    }
+}
+
+/// The walk of [`dir_size_in`] and [`dir_size_removable`]. With `others`, a
+/// directory that is closed to us (see [`is_closed_to_us`]) is left out with
+/// everything in it, the tree itself included.
+fn tree_size(path: &Path, mounts: &Mounts, others: Option<Ours<'_>>) -> u64 {
     let Ok(top) = fs::symlink_metadata(path) else {
         return 0;
     };
     if top.is_symlink() {
+        return 0;
+    }
+    if others.is_some_and(|ours| is_closed_to_us(&top, path, ours)) {
         return 0;
     }
     let mut footprint = Footprint::default();
@@ -1348,6 +1372,16 @@ pub fn dir_size_in(path: &Path, mounts: &Mounts) -> u64 {
                 continue;
             }
             if ft.is_dir() {
+                // Looked at only for a user, and only a directory: root pays
+                // nothing for it.
+                if let Some(ours) = others {
+                    if entry
+                        .metadata()
+                        .is_ok_and(|md| is_closed_to_us(&md, &entry.path(), ours))
+                    {
+                        continue;
+                    }
+                }
                 stack.push(entry.path());
             } else if let Ok(md) = entry.metadata() {
                 footprint.add(&md);
@@ -1388,6 +1422,9 @@ pub struct Emptied {
     /// Mount points that were not entered, and are as they were: another file
     /// system is not part of a cache, whatever it is mounted on.
     pub left: Vec<PathBuf>,
+    /// What belongs to another user and was not removed (see
+    /// [`Removal::foreign`]). Not a failure.
+    pub foreign: Vec<PathBuf>,
 }
 
 impl Emptied {
@@ -1398,10 +1435,12 @@ impl Emptied {
             Ok(removal) => {
                 // What was gone before we got to it freed nothing of ours, and
                 // left nothing behind.
+                // Less what stayed in it, which is part of what was measured.
                 if removal.removed {
-                    self.freed += size;
+                    self.freed += size.saturating_sub(removal.kept);
                 }
                 self.left.extend(removal.left);
+                self.foreign.extend(removal.foreign);
             }
             Err(why) => {
                 self.failed += 1;
@@ -1414,11 +1453,13 @@ impl Emptied {
 
     /// Say which mount points were left alone, and why. Not a failure: leaving
     /// them is the job, but a directory that does not end up empty deserves
-    /// its explanation.
+    /// its explanation. What belongs to another user is named too, when detail is
+    /// asked for (see [`mention_foreign`]).
     pub fn mention_left(&self) {
         for note in self.left_notes() {
             warning(&note);
         }
+        mention_foreign(&self.foreign);
     }
 
     /// One line for each mount point that was left, in the order of the paths and
@@ -1448,15 +1489,48 @@ impl Emptied {
     }
 }
 
+/// One line for each of `paths`, which belong to another user and are kept as
+/// they are, in the order of the paths.
+fn foreign_notes(paths: &[PathBuf]) -> Vec<String> {
+    let mut paths: Vec<&PathBuf> = paths.iter().collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| format!("Kept {}: it belongs to another user", path.display()))
+        .collect()
+}
+
+/// Name what was left because it belongs to another user, and only under
+/// `--verbose`. A program run with `sudo` makes such a directory in a person's
+/// cache; it is not theirs to remove and no flag would change that, so a line
+/// about it on every run would be noise.
+pub fn mention_foreign(paths: &[PathBuf]) {
+    if !is_verbose() {
+        return;
+    }
+    for line in foreign_notes(paths) {
+        note(&line);
+    }
+}
+
 /// What became of one entry of a cache directory (see [`remove_entry`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Removal {
-    /// Whether it was removed or, for a tree with a mount point inside it, all
-    /// of it that is not on another file system. False when it was gone before
-    /// we got to it, and when it is a mount point itself.
+    /// Whether it was removed or, for a tree with a mount point or another
+    /// user's files inside it, all of it that is neither. False when it was gone
+    /// before we got to it, when it is a mount point itself, and when it
+    /// belongs to another user.
     pub removed: bool,
     /// The mount points that were not entered, and are as they were.
     pub left: Vec<PathBuf>,
+    /// What belongs to another user and could not be removed, left as it is. A
+    /// program run with `sudo` makes such a directory in the user's own cache. It
+    /// is not the user's to take away, and no flag would change that, so it is
+    /// not a failure.
+    pub foreign: Vec<PathBuf>,
+    /// How many bytes of what was measured for the entry, with
+    /// [`dir_size_removable`], are in `foreign`.
+    pub kept: u64,
 }
 
 /// Remove one entry of a cache directory: a file, a symlink (the link, never
@@ -1470,8 +1544,8 @@ pub struct Removal {
 /// trash the same way. `rm -rf` fails on it too. Giving the owner back access to
 /// the tree's directories and trying once more is the `chmod -R u+w` that
 /// clearing it by hand takes, and it only touches what is being deleted. What
-/// still cannot be removed after that — another user's files — comes back as
-/// the error, for the caller to report.
+/// still cannot be removed after that is either another user's, which stays
+/// ([`Removal::foreign`]), or the error, for the caller to report.
 ///
 /// A mount point is neither removed nor entered: another file system is not part
 /// of a cache, whatever it is mounted on, and `remove_dir_all` would go in and
@@ -1479,14 +1553,73 @@ pub struct Removal {
 /// on the way to it stay. `path` is spelled the way the mounts are (see
 /// [`Mounts`]).
 pub fn remove_entry(path: &Path, is_real_dir: bool, mounts: &Mounts) -> io::Result<Removal> {
+    remove_entry_as(path, is_real_dir, mounts, &owned_by_the_user)
+}
+
+/// Whether an entry is the user's own to remove, as far as whose it is goes.
+type Ours<'a> = &'a dyn Fn(&Path, &fs::Metadata) -> bool;
+
+/// The effective user of this process, asked once (`roots::effective_ids`).
+/// `None` when that cannot be read.
+fn own_uid() -> Option<u32> {
+    static UID: OnceLock<Option<u32>> = OnceLock::new();
+    *UID.get_or_init(|| crate::roots::effective_ids().map(|ids| ids.uid))
+}
+
+/// What a run takes to be ours: what the user who runs it owns. Root is nobody in
+/// particular and removes what it can reach, and a user that cannot be named is
+/// not told apart from the others, so for both a failure to remove is a failure.
+fn owned_by_the_user(_path: &Path, md: &fs::Metadata) -> bool {
+    match own_uid() {
+        Some(me) if me != 0 => md.uid() == me,
+        _ => true,
+    }
+}
+
+/// Whether `md`, a look at an entry of a cache that did not follow links, is a
+/// directory of another user's that the user running us cannot take anything out
+/// of: only its owner can write to it, and there is something in it. Removing it
+/// fails whatever is done, so it is left alone before it is measured or tried: a
+/// dry run does not count it, and a cache with nothing else in it is clean. An
+/// empty one is removed like any other, and so is one that others can write to.
+pub fn is_shut_to_us(md: &fs::Metadata, path: &Path) -> bool {
+    is_shut(md, path, &owned_by_the_user)
+}
+
+/// Whether `md`, a look at a directory that did not follow links, shows one of
+/// another user's that only that user can write to: nothing can be taken out of
+/// it by us, so nothing in it is ours to free.
+fn is_closed_to_us(md: &fs::Metadata, path: &Path, ours: Ours<'_>) -> bool {
+    md.is_dir() && !ours(path, md) && md.mode() & 0o022 == 0
+}
+
+/// [`is_closed_to_us`], with something in it to remove.
+fn is_shut(md: &fs::Metadata, path: &Path, ours: Ours<'_>) -> bool {
+    is_closed_to_us(md, path, ours)
+        && match fs::read_dir(path) {
+            Ok(mut entries) => entries.next().is_some(),
+            // One that cannot be listed cannot be emptied either.
+            Err(_) => true,
+        }
+}
+
+/// [`remove_entry`] with the question of whose an entry is handed in, so that a
+/// test can name as another user's what it has no way to make so.
+fn remove_entry_as(
+    path: &Path,
+    is_real_dir: bool,
+    mounts: &Mounts,
+    ours: Ours<'_>,
+) -> io::Result<Removal> {
     if mounts.is_mount_point(path) {
         return Ok(Removal {
             removed: false,
             left: vec![path.to_path_buf()],
+            ..Removal::default()
         });
     }
     if is_real_dir && mounts.below(path).next().is_some() {
-        return remove_around_mounts(path, mounts);
+        return remove_around_mounts(path, mounts, ours);
     }
     let attempt = || -> io::Result<bool> {
         let removed = if is_real_dir {
@@ -1506,18 +1639,119 @@ pub fn remove_entry(path: &Path, is_real_dir: bool, mounts: &Mounts) -> io::Resu
             attempt()
         }
         outcome => outcome,
-    }?;
-    Ok(Removal {
-        removed,
-        left: Vec::new(),
-    })
+    };
+    match removed {
+        Ok(removed) => Ok(Removal {
+            removed,
+            ..Removal::default()
+        }),
+        Err(why) if why.kind() == io::ErrorKind::PermissionDenied => {
+            left_to_others(path, is_real_dir, mounts, ours, why)
+        }
+        Err(why) => Err(why),
+    }
+}
+
+/// What to make of an entry that could not be removed for want of permission,
+/// with the access given back where it could be (see [`remove_entry`]).
+///
+/// Whose it is decides, and that is asked of the file system, since
+/// `remove_dir_all` does not say where it stopped. An entry of another user's
+/// stays, and is not a failure. In a tree of ours, what is another user's stays
+/// and everything else goes. What is not about another user's files is the error,
+/// as it was.
+fn left_to_others(
+    path: &Path,
+    is_real_dir: bool,
+    mounts: &Mounts,
+    ours: Ours<'_>,
+    why: io::Error,
+) -> io::Result<Removal> {
+    let md = match fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => return Ok(Removal::default()),
+        Err(_) => return Err(why),
+    };
+    if !ours(path, &md) {
+        // Measured the way the caller did, so that what that left out is not
+        // taken off a second time.
+        let kept = if is_real_dir {
+            tree_size(path, mounts, Some(ours))
+        } else {
+            footprint_of(&md)
+        };
+        return Ok(Removal {
+            foreign: vec![path.to_path_buf()],
+            kept,
+            ..Removal::default()
+        });
+    }
+    if !is_real_dir {
+        return Err(why);
+    }
+    remove_around_others(path, mounts, ours, why)
+}
+
+/// Remove what is in `dir`, one of ours, around what belongs to another user:
+/// that stays, with the directories on the way to it, and so does a mount point.
+/// What fails for another reason is the error, the first of them, as in
+/// [`remove_around_mounts`]. `why` is what removing the whole directory said,
+/// which is what a directory that cannot even be listed is reported with.
+fn remove_around_others(
+    dir: &Path,
+    mounts: &Mounts,
+    ours: Ours<'_>,
+    why: io::Error,
+) -> io::Result<Removal> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Err(why);
+    };
+    let mut removal = Removal {
+        removed: true,
+        ..Removal::default()
+    };
+    let mut first_error = None;
+    for entry in entries {
+        let outcome = entry.and_then(|entry| {
+            let is_real_dir = match entry.metadata() {
+                Ok(md) => md.is_dir() && !md.is_symlink(),
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Removal::default());
+                }
+                Err(other) => return Err(other),
+            };
+            remove_entry_as(&entry.path(), is_real_dir, mounts, ours)
+        });
+        match outcome {
+            Ok(inner) => {
+                removal.left.extend(inner.left);
+                removal.foreign.extend(inner.foreign);
+                removal.kept += inner.kept;
+            }
+            Err(failed) => {
+                first_error.get_or_insert(failed);
+            }
+        }
+    }
+    if let Some(failed) = first_error {
+        return Err(failed);
+    }
+    // `dir` goes too, unless something that is not ours to remove is in it.
+    if removal.foreign.is_empty() && removal.left.is_empty() {
+        match fs::remove_dir(dir) {
+            Ok(()) => {}
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(removal)
 }
 
 /// Remove what is in `dir` and not on another file system: mount points are
 /// left as they are, and so are the directories on the way to them. What cannot
 /// be removed does not stop the rest, and the first such error is the one
 /// returned.
-fn remove_around_mounts(dir: &Path, mounts: &Mounts) -> io::Result<Removal> {
+fn remove_around_mounts(dir: &Path, mounts: &Mounts, ours: Ours<'_>) -> io::Result<Removal> {
     // A directory that cannot be listed is not one that can be opened either, so
     // there is no access to give back: it is reported (see `grant_if_unchanged`).
     let entries = match fs::read_dir(dir) {
@@ -1526,7 +1760,7 @@ fn remove_around_mounts(dir: &Path, mounts: &Mounts) -> io::Result<Removal> {
     };
     let mut removal = Removal {
         removed: true,
-        left: Vec::new(),
+        ..Removal::default()
     };
     let mut first_error = None;
     for entry in entries {
@@ -1537,18 +1771,22 @@ fn remove_around_mounts(dir: &Path, mounts: &Mounts) -> io::Result<Removal> {
                 Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(Removal::default()),
                 Err(why) => return Err(why),
             };
-            let mut outcome = remove_entry(&path, is_real_dir, mounts);
+            let mut outcome = remove_entry_as(&path, is_real_dir, mounts, ours);
             // `dir` stays, so it is given back no more than the write access
             // that taking something out of it needs, and only when that was the
             // reason it could not be done.
             if matches!(&outcome, Err(why) if why.kind() == io::ErrorKind::PermissionDenied) {
                 grant_owner_access(dir);
-                outcome = remove_entry(&path, is_real_dir, mounts);
+                outcome = remove_entry_as(&path, is_real_dir, mounts, ours);
             }
             outcome
         });
         match outcome {
-            Ok(inner) => removal.left.extend(inner.left),
+            Ok(inner) => {
+                removal.left.extend(inner.left);
+                removal.foreign.extend(inner.foreign);
+                removal.kept += inner.kept;
+            }
             Err(why) => {
                 first_error.get_or_insert(why);
             }
@@ -1656,7 +1894,7 @@ fn empty_dir(path: &Path, mounts: &Mounts) -> io::Result<Emptied> {
         let size = if mounts.is_mount_point(&p) {
             0
         } else if is_real_dir {
-            dir_size_in(&p, mounts)
+            dir_size_removable(&p, mounts)
         } else {
             footprint_of(&md)
         };
@@ -4614,7 +4852,7 @@ mod tests {
             10,
             Ok(Removal {
                 removed: true,
-                left: Vec::new(),
+                ..Removal::default()
             }),
         );
         emptied.add(
@@ -4797,10 +5035,10 @@ mod tests {
     {
         let base = TestDir::new("around_edge");
         let none = Mounts::default();
-        let gone = remove_around_mounts(&base.join("gone"), &none).unwrap();
+        let gone = remove_around_mounts(&base.join("gone"), &none, &owned_by_the_user).unwrap();
         assert!(!gone.removed && gone.left.is_empty());
         fs::write(base.join("file"), b"x").unwrap();
-        assert!(remove_around_mounts(&base.join("file"), &none).is_err());
+        assert!(remove_around_mounts(&base.join("file"), &none, &owned_by_the_user).is_err());
     }
 
     #[test]
@@ -4916,7 +5154,8 @@ mod tests {
             removal,
             Removal {
                 removed: false,
-                left: vec![m1.clone()]
+                left: vec![m1.clone()],
+                ..Removal::default()
             }
         );
         assert!(m1.join("keep1").is_file() && m1.join("sub/more").is_file());
@@ -4965,6 +5204,7 @@ mod tests {
         let kept = Removal {
             removed: false,
             left: vec![mnt.clone()],
+            ..Removal::default()
         };
         emptied.add(&mnt, 900, Ok(kept));
         emptied.add(
@@ -4972,7 +5212,7 @@ mod tests {
             700,
             Ok(Removal {
                 removed: true,
-                left: Vec::new(),
+                ..Removal::default()
             }),
         );
         assert_eq!(emptied.freed, 700, "{emptied:?}");
@@ -5012,6 +5252,288 @@ mod tests {
             ]
         );
         assert!(Emptied::default().left_notes().is_empty());
+    }
+
+    // ── What belongs to another user ──
+
+    // A test has no way to make a file that belongs to another user, but it can
+    // make one that cannot be removed, and say whose it is.
+
+    fn all_theirs(_path: &Path, _md: &fs::Metadata) -> bool {
+        false
+    }
+
+    fn all_ours(_path: &Path, _md: &fs::Metadata) -> bool {
+        true
+    }
+
+    /// Everything is ours but what is called `theirs`.
+    fn all_but_theirs(path: &Path, _md: &fs::Metadata) -> bool {
+        path.file_name() != Some(OsStr::new("theirs"))
+    }
+
+    #[test]
+    fn test_an_entry_of_another_user_that_cannot_be_removed_is_left_and_is_no_failure() {
+        if is_root() {
+            return; // root can remove anything
+        }
+        let base = TestDir::new("theirs_whole");
+        let parent = base.join("parent");
+        put(&parent.join("file"), 4096);
+        put(&parent.join("tree/inner/f"), 4096);
+        // Nothing in `parent` can be unlinked, whoever it belongs to.
+        chmod(&parent, 0o555);
+        let none = Mounts::default();
+        let file = remove_entry_as(&parent.join("file"), false, &none, &all_theirs);
+        let tree = remove_entry_as(&parent.join("tree"), true, &none, &all_theirs);
+        // Of ours, the same is a failure, as it always was.
+        let mine = remove_entry_as(&parent.join("file"), false, &none, &all_ours);
+        chmod(&parent, 0o755);
+
+        let file = file.unwrap();
+        assert!(!file.removed && file.left.is_empty(), "{file:?}");
+        assert_eq!(file.foreign, vec![parent.join("file")]);
+        assert_eq!(file.kept, on_disk(&parent.join("file")));
+        let tree = tree.unwrap();
+        assert!(!tree.removed, "{tree:?}");
+        assert_eq!(tree.foreign, vec![parent.join("tree")]);
+        // A directory that is shut to us was never part of what was measured.
+        assert_eq!(tree.kept, 0);
+        assert_eq!(mine.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(parent.join("file").exists() && parent.join("tree").exists());
+    }
+
+    #[test]
+    fn test_what_belongs_to_another_user_in_a_tree_of_ours_stays_and_the_rest_goes() {
+        if is_root() {
+            return;
+        }
+        let base = TestDir::new("theirs_nested");
+        let entry = base.join("entry");
+        put(&entry.join("a"), 5000);
+        put(&entry.join("sub/b"), 5000);
+        put(&entry.join("theirs/c"), 5000);
+        // A directory that cannot be opened is not one whose access can be given
+        // back, so it holds the tree up whatever is tried.
+        chmod(&entry.join("theirs"), 0o000);
+        let none = Mounts::default();
+        let removal = remove_entry_as(&entry, true, &none, &all_but_theirs);
+        // With all of it taken to be ours, what is left is the failure it was.
+        let failure = remove_entry_as(&entry, true, &none, &all_ours);
+        chmod(&entry.join("theirs"), 0o755);
+
+        let removal = removal.unwrap();
+        assert!(removal.removed, "{removal:?}");
+        assert_eq!(removal.foreign, vec![entry.join("theirs")]);
+        assert!(!entry.join("a").exists() && !entry.join("sub").exists());
+        assert!(entry.join("theirs/c").is_file() && entry.is_dir());
+        assert_eq!(failure.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn test_a_tree_with_nothing_of_another_user_s_in_it_goes_whole() {
+        let base = TestDir::new("theirs_none");
+        put(&base.join("entry/a"), 5000);
+        put(&base.join("entry/sub/b"), 5000);
+        let removal =
+            remove_entry_as(&base.join("entry"), true, &Mounts::default(), &all_theirs).unwrap();
+        assert!(removal.removed && removal.foreign.is_empty(), "{removal:?}");
+        assert_eq!(removal.kept, 0);
+        assert!(!base.join("entry").exists());
+    }
+
+    #[test]
+    fn test_what_stays_with_another_user_is_not_counted_as_freed_nor_as_a_failure() {
+        let mut emptied = Emptied::default();
+        let inner = PathBuf::from("/c/tree/theirs");
+        emptied.add(
+            Path::new("/c/tree"),
+            1000,
+            Ok(Removal {
+                removed: true,
+                foreign: vec![inner.clone()],
+                kept: 400,
+                ..Removal::default()
+            }),
+        );
+        // A whole entry that is theirs frees nothing.
+        let whole = PathBuf::from("/c/Shelly");
+        emptied.add(
+            &whole,
+            300,
+            Ok(Removal {
+                foreign: vec![whole.clone()],
+                kept: 300,
+                ..Removal::default()
+            }),
+        );
+        assert_eq!(emptied.freed, 600, "{emptied:?}");
+        assert_eq!((emptied.tried, emptied.failed), (2, 0));
+        assert!(emptied.complaint(Path::new("/c")).is_none());
+        assert_eq!(emptied.foreign, vec![inner, whole]);
+        // More kept than measured, which a changing tree can do, is not negative.
+        emptied.add(
+            Path::new("/c/odd"),
+            100,
+            Ok(Removal {
+                removed: true,
+                kept: 500,
+                ..Removal::default()
+            }),
+        );
+        assert_eq!(emptied.freed, 600, "{emptied:?}");
+    }
+
+    #[test]
+    fn test_what_was_left_to_another_user_is_named_in_the_order_of_its_paths() {
+        let paths = [
+            PathBuf::from("/c/b"),
+            PathBuf::from("/a/z"),
+            PathBuf::from("/c/a"),
+        ];
+        assert_eq!(
+            foreign_notes(&paths),
+            [
+                "Kept /a/z: it belongs to another user",
+                "Kept /c/a: it belongs to another user",
+                "Kept /c/b: it belongs to another user",
+            ]
+        );
+        assert!(foreign_notes(&[]).is_empty());
+    }
+
+    #[test]
+    fn test_a_directory_that_only_its_owner_can_write_to_and_that_is_not_empty_is_shut() {
+        let base = TestDir::new("shut");
+        let dir = base.join("d");
+        put(&dir.join("f"), 10);
+        let look = |p: &Path| fs::symlink_metadata(p).unwrap();
+        chmod(&dir, 0o755);
+        assert!(is_shut(&look(&dir), &dir, &all_theirs));
+        // One of ours is not.
+        assert!(!is_shut(&look(&dir), &dir, &all_ours));
+        // Nor is one that group or others can write to: it may well be removable.
+        chmod(&dir, 0o775);
+        assert!(!is_shut(&look(&dir), &dir, &all_theirs));
+        chmod(&dir, 0o757);
+        assert!(!is_shut(&look(&dir), &dir, &all_theirs));
+        chmod(&dir, 0o755);
+        // An empty one can be removed by whoever owns what it is in.
+        let empty = base.join("e");
+        fs::create_dir(&empty).unwrap();
+        assert!(!is_shut(&look(&empty), &empty, &all_theirs));
+        // A file is not a directory, nor is a link to one.
+        let file = dir.join("f");
+        assert!(!is_shut(&look(&file), &file, &all_theirs));
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(!is_shut(&look(&link), &link, &all_theirs));
+        // One that cannot be listed cannot be emptied either.
+        if !is_root() {
+            chmod(&dir, 0o000);
+            let shut = is_shut(&look(&dir), &dir, &all_theirs);
+            chmod(&dir, 0o755);
+            assert!(shut);
+        }
+    }
+
+    #[test]
+    fn test_what_the_user_made_is_the_user_s_and_what_root_owns_is_not() {
+        if !Path::new("/proc/self/status").exists() {
+            return;
+        }
+        let base = TestDir::new("own_uid");
+        let file = base.join("f");
+        fs::write(&file, b"x").unwrap();
+        let mine = fs::symlink_metadata(&file).unwrap();
+        assert_eq!(own_uid(), Some(mine.uid()));
+        assert!(owned_by_the_user(&file, &mine));
+        // `/` is root's. Root itself owns nothing in particular.
+        let root_dir = fs::symlink_metadata("/").unwrap();
+        assert_eq!(owned_by_the_user(Path::new("/"), &root_dir), is_root());
+    }
+
+    #[test]
+    fn test_the_root_directory_is_shut_to_a_user_and_open_to_root() {
+        if !Path::new("/proc/self/status").exists() {
+            return;
+        }
+        let root_dir = fs::symlink_metadata("/").unwrap();
+        // Only for a `/` that others cannot write to, which is the usual one.
+        if root_dir.mode() & 0o022 != 0 {
+            return;
+        }
+        assert_eq!(is_shut_to_us(&root_dir, Path::new("/")), !is_root());
+        // What the user made is never shut to the user.
+        let base = TestDir::new("shut_to_us");
+        put(&base.join("d/f"), 10);
+        let own = fs::symlink_metadata(base.join("d")).unwrap();
+        assert!(!is_shut_to_us(&own, &base.join("d")));
+    }
+
+    #[test]
+    fn test_what_is_shut_to_us_is_left_out_of_what_a_removal_frees() {
+        let base = TestDir::new("size_removable");
+        let entry = base.join("entry");
+        put(&entry.join("a"), 5000);
+        put(&entry.join("sub/b"), 5000);
+        put(&entry.join("theirs/c"), 5000);
+        let none = Mounts::default();
+        let mine = on_disk(&entry.join("a")) + on_disk(&entry.join("sub/b"));
+        let all = mine + on_disk(&entry.join("theirs/c"));
+        // `theirs` is another user's, and only its owner can write to it.
+        assert_eq!(tree_size(&entry, &none, Some(&all_but_theirs)), mine);
+        // Plain, nothing is left out.
+        assert_eq!(tree_size(&entry, &none, None), all);
+        assert_eq!(dir_size_in(&entry, &none), all);
+        // It is left out as the tree itself too, and nothing beside it is.
+        assert_eq!(
+            tree_size(&entry.join("theirs"), &none, Some(&all_but_theirs)),
+            0
+        );
+        assert_eq!(
+            tree_size(&entry.join("sub"), &none, Some(&all_but_theirs)),
+            on_disk(&entry.join("sub/b"))
+        );
+        // Others can write to it: it may well be removable, so it counts.
+        chmod(&entry.join("theirs"), 0o775);
+        assert_eq!(tree_size(&entry, &none, Some(&all_but_theirs)), all);
+        chmod(&entry.join("theirs"), 0o757);
+        assert_eq!(tree_size(&entry, &none, Some(&all_but_theirs)), all);
+        chmod(&entry.join("theirs"), 0o755);
+        // All of it is ours: all of it counts.
+        assert_eq!(tree_size(&entry, &none, Some(&all_ours)), all);
+        // A file is not left out, whose it is.
+        assert_eq!(
+            tree_size(&entry.join("a"), &none, Some(&all_theirs)),
+            on_disk(&entry.join("a"))
+        );
+    }
+
+    #[test]
+    fn test_what_the_user_made_counts_in_full_toward_what_a_removal_frees() {
+        let base = TestDir::new("size_own");
+        put(&base.join("t/a"), 5000);
+        put(&base.join("t/sub/b"), 5000);
+        let none = Mounts::default();
+        let size = dir_size_removable(&base.join("t"), &none);
+        assert!(size > 0);
+        assert_eq!(size, dir_size_in(&base.join("t"), &none));
+    }
+
+    #[test]
+    fn test_a_user_does_not_count_what_a_directory_of_roots_holds() {
+        if is_root() || !Path::new("/proc/self/status").exists() {
+            return;
+        }
+        // Somewhere small that root owns and only root can write to.
+        let Ok(etc) = fs::symlink_metadata("/etc") else {
+            return;
+        };
+        if !etc.is_dir() || etc.uid() != 0 || etc.mode() & 0o022 != 0 {
+            return;
+        }
+        assert_eq!(dir_size_removable(Path::new("/etc"), &Mounts::default()), 0);
     }
 
     #[test]

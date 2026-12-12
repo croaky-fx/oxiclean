@@ -289,6 +289,20 @@ no gain.
   emptied is not touched. The repair never follows a link: each directory is looked
   at without following, opened, and changed through the open handle only if it is
   still a directory with the same device and inode as the look found.
+- **Another user's files.** A program run with `sudo` or `pkexec` can leave a
+  directory of root's in the user's own cache (a package manager's front end makes
+  `~/.cache/Shelly` that way). Taking anything out of it needs write permission on
+  it, which the user has not, so removing it fails whatever is done. An entry that
+  belongs to someone else and cannot be removed stays, and is not a failure, since
+  no flag changes it; `--verbose` names it. In a tree of the user's own, what is
+  someone else's stays and the rest goes. Whose an entry is gets read from the file
+  system after the removal failed, because `remove_dir_all` does not say where it
+  stopped, and only a refusal for want of permission is looked at: any other error
+  is an error as before, and so is everything that root fails to remove. `--cache`
+  leaves such a directory out of its sizes as well, inside an entry of the user's
+  own too, so that a dry run does not count what a run could not free, and a cache
+  with nothing else in it is clean. There is no `sudo` for this: root removing
+  things in a tree the user controls is the risk the rest of this section closes.
 - **A directory replaced during the run.** A cleanup resolves the path of a cache
   once. A process of the same user that can rewrite a directory *on the path to* a
   cache — not below it — between the check and the removal can redirect the removal
