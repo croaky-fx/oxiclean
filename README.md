@@ -2,7 +2,7 @@
 
 # ⚡ OxiClean
 
-**Fast Cross-Distribution Linux System Cleaner — Written in Rust**
+**Fast Cross-Distribution Linux System Cleaner**
 
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

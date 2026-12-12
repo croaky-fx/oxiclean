@@ -4,7 +4,7 @@
 pkgname=oxiclean
 pkgver=1.9.0
 pkgrel=1
-pkgdesc="Fast Cross-Distribution Linux System Cleaner written in Rust"
+pkgdesc="Fast Cross-Distribution Linux System Cleaner"
 arch=('x86_64')
 url="https://github.com/croaky-fx/oxiclean"
 license=('MIT')
