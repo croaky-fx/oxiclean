@@ -590,10 +590,23 @@ oxiclean/
 ├── PKGBUILD
 ├── install.sh          # Prebuilt-binary installer (curl | sh)
 ├── minisign.pub        # Release-signing public key, built into the binary
+├── deny.toml           # What cargo-deny accepts: advisories, licences, sources
+├── CHANGELOG.md
+├── DETAILS.md          # This file
 ├── RELEASING.md        # How a release is built and signed
+├── SECURITY.md         # How to report a vulnerability
+├── .github/
+│   ├── dependabot.yml  # Weekly pull requests for newer actions and crates
+│   └── workflows/      # ci.yml, dependencies.yml (cargo-deny), release.yml
 ├── scripts/
-│   ├── sign-release.sh        # Signs a draft release, on the maintainer's machine
-│   └── test-sign-release.sh   # Tests that script against throwaway keys
+│   ├── check-release.sh         # Is this checkout ready to be released as vX.Y.Z?
+│   ├── release-notes.sh         # The what's-new text, from the changelog's Highlights
+│   ├── sign-release.sh          # Signs a draft release, on the maintainer's machine
+│   ├── check-reproducible.sh    # Builds the release twice and compares the two
+│   ├── test-in-container.sh     # The whole test suite in a container of a distribution
+│   ├── test-install.sh          # Tests install.sh against a fake curl and throwaway keys
+│   ├── test-release-checks.sh   # Tests check-release.sh and release-notes.sh
+│   └── test-sign-release.sh     # Tests sign-release.sh against throwaway keys
 ├── tests/
 │   ├── cli_test.rs
 │   └── hardening_test.rs      # The real binary: namespaces, a made-up machine
@@ -676,6 +689,13 @@ regression guards:
 - `--deep` removes only the Maven versions that Maven fetched, and empties Gentoo's
   `DISTDIR` only with `--deep` or a "y"
 - `--json` alone never removes orphaned packages
+- `--orphans` on openSUSE removes only what zypper calls unneeded, names those
+  packages before it asks, and lists a package with "Name" in its name like any other
+- What belongs to another user and cannot be removed stays, without an error: in
+  `--cache` it is left out of the sizes, and inside a tree of the user's own the rest
+  of the tree is removed
+- `--doctor` changes nothing and asks for no password, writes the home directory as
+  `~`, and names the variables that move a cache without their values
 
 The package-cache path for every family has been checked by **running the tool in
 a container for that distro**, not read off documentation — that is how the Void,
@@ -708,8 +728,27 @@ Two tests are ignored by default and run in the release workflow: that the binar
 carries a signing key, and that its TLS stack accepts the certificates of the hosts
 `--update` talks to (it needs the network).
 
-New guards were checked by breaking each one on purpose, one at a time, to see that
-a test fails. That is done by hand, not in CI.
+**Mutation testing.** A test that passes does not show that it would fail.
+`cargo-mutants` changes the code one small way at a time (a function body replaced by
+a constant, a `==` turned into `!=`, a `+` into a `-`) and runs the tests; a change
+that no test notices is code that nothing checks. It is run by hand, not in CI:
+
+```bash
+cargo install cargo-mutants
+cargo mutants --cargo-test-arg=--bins --file src/utils.rs        # one file
+cargo mutants --cargo-test-arg=--bins --re 'zypper_table_names'  # by name
+```
+
+`--bins` leaves out the tests that run the real binary, which would need a namespace
+for every mutant, so a run is the unit tests only; each mutant costs a build and a
+run of them, which is why `--file` and `--re` exist. A few kinds of change survive.
+Functions that start `sudo` or `pkexec` on fixed system paths are checked by running
+the tool in a container of each distribution, not by a unit test. `main()` strings
+the steps together and is covered by the tests of the command line, and the
+functions that print are covered by those and by the tests that run the real binary.
+Some changes make no difference: an explicit `false` where `false` is the default, a
+second try that gives the same error, an entry that vanishes between two system
+calls, a check that only saves work.
 
 ---
 
