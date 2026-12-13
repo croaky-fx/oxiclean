@@ -793,9 +793,14 @@ fn test_the_doctor_describes_the_machine_and_changes_nothing() {
         "{}",
         report(&out)
     );
+    let expected_vars = if running_as_root() {
+        "nothing removed"
+    } else {
+        "as you have them"
+    };
     assert_eq!(
         doctor_row(&said, "Variables"),
-        Some("as you have them"),
+        Some(expected_vars),
         "{}",
         report(&out)
     );
