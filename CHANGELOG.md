@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-13
+
+### Highlights
+- openSUSE: `--orphans` removed every package that no repository offers, such as
+  RPMs installed from a file. It now removes only what zypper calls unneeded, and
+  names those packages before it asks.
+- `--cache` no longer deletes data that cannot be rebuilt: JetBrains Local History,
+  Android Studio's system directory, Vim's swap, undo and backup files and
+  whisper's model weights.
+- `--cache` leaves a directory that root owns in your cache alone, instead of
+  reporting an error.
+- New: `--doctor` shows what oxiclean finds on your machine, in a form you can
+  paste into a bug report.
+- `--cache --dry-run` lists the ten biggest entries.
+- `--update` shows what is new from a text that the release signature covers, and
+  `install.sh` checks the signature when `minisign` is installed.
+- Security: updated TLS libraries (six published advisories), root removes
+  environment variables that load code before it runs anything, and `--cache` and
+  Gentoo's `DISTDIR` check once more that the directory is the one they checked.
+- A closed or full standard output no longer ends a run with a panic, and
+  `--update` stops a transfer when its time limit is up.
+
 ### Security
 - **`install.sh` checks the release signature when `minisign` is installed.** The
   script downloads the signed checksum list first and verifies it against the
@@ -117,6 +139,9 @@
   commit of the version it runs, with the version in a comment, so a tag that is
   moved afterwards changes nothing. Dependabot sends a pull request every week for
   newer actions and crates; a new major version comes in one of its own.
+- **More tests, and a check of the tests.** The suite is now 528 unit tests, 35 of
+  the command line and 76 that run the real binary. `cargo-mutants` was used to find
+  code that no test checks; [DETAILS.md](DETAILS.md#testing) says how to run it.
 
 ## [1.9.0] - 2026-11-05
 
