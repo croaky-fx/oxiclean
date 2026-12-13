@@ -38,7 +38,7 @@ jobs:
         # The text --update shows. It goes to the draft with the binaries, and
         # scripts/sign-release.sh puts it in the signed list.
         run: scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > WHATSNEW.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: WHATSNEW.txt
           path: WHATSNEW.txt
@@ -88,7 +88,7 @@ jobs:
       - name: Record the checksum
         # What scripts/sign-release.sh asks the maintainer to compare with.
         run: sha256sum ${{ matrix.name }} | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
