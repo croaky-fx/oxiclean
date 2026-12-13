@@ -5480,6 +5480,7 @@ mod tests {
         put(&entry.join("a"), 5000);
         put(&entry.join("sub/b"), 5000);
         put(&entry.join("theirs/c"), 5000);
+        chmod(&entry.join("theirs"), 0o755);
         let none = Mounts::default();
         let mine = on_disk(&entry.join("a")) + on_disk(&entry.join("sub/b"));
         let all = mine + on_disk(&entry.join("theirs/c"));
