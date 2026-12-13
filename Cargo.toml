@@ -12,7 +12,7 @@ license = "MIT"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-clap_complete = "=4.5.20"
+clap_complete = "=4.6.12"
 colored = "2"
 # No gzip/brotli: nothing we download is compressed, and a decoder is one more
 # place for a hostile response to misbehave. TLS is rustls with its default
