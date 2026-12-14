@@ -18,10 +18,34 @@ use std::time::Duration;
 #[path = "../src/fixture.rs"]
 mod fixture;
 
+/// Where the scratch directories go: below the target directory, as cargo
+/// suggests, unless that is inside `/dev`, `/proc` or `/sys`. The program empties
+/// nothing there, and is right not to, so with a build in `/dev/shm` it would
+/// refuse the caches the tests hand it. They go below the temporary directory then.
+fn scratch_base() -> &'static Path {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
+    BASE.get_or_init(|| {
+        let usable = |dir: &Path| {
+            dir.canonicalize().is_ok_and(|real| {
+                !["/dev", "/proc", "/sys"]
+                    .iter()
+                    .any(|tree| real.starts_with(tree))
+            })
+        };
+        let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        if usable(&target) {
+            return target;
+        }
+        [std::env::temp_dir(), PathBuf::from("/var/tmp")]
+            .into_iter()
+            .find(|dir| usable(dir))
+            .expect("a directory outside /dev, /proc and /sys to work in")
+    })
+}
+
 /// A fresh scratch directory, unique to this test and this process.
 fn scratch(name: &str) -> PathBuf {
-    let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let dir = base.join(format!("{name}_{}", std::process::id()));
+    let dir = scratch_base().join(format!("{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
