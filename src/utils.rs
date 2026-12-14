@@ -3894,6 +3894,10 @@ mod tests {
         Command::new(env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env(CHILD_ENV, "1")
+            // What the child prints is compared as text, so it is not coloured
+            // whatever the shell that runs the tests asks for.
+            .env_remove("CLICOLOR_FORCE")
+            .env("NO_COLOR", "1")
             .output()
             .unwrap()
     }
