@@ -2651,6 +2651,7 @@ pub fn nix_gc(deep: bool, dry_run: bool, yes: bool, disk_type: crate::detect::Di
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::make_dirs;
     use crate::testdir::TestDir;
 
     // ── What a step says about how it went ──
@@ -2877,9 +2878,9 @@ mod tests {
     fn test_aur_deferral_never_strands_a_cache() {
         use std::fs;
         let base = TestDir::new("defer");
-        fs::create_dir_all(base.join("paru")).unwrap();
+        make_dirs(base.join("paru"));
         fs::write(base.join("paru/clone.tar"), vec![0u8; 4096]).unwrap();
-        fs::create_dir_all(base.join("aura/snapshots")).unwrap();
+        make_dirs(base.join("aura/snapshots"));
         fs::write(base.join("aura/snapshots/restore.json"), vec![0u8; 512]).unwrap();
 
         let paru = crate::detect::AurHelper {
@@ -3282,9 +3283,9 @@ mod tests {
 
         // A protected model cache with a "huge" file, and a disposable browser
         // cache. Only the browser cache may be selected for cleaning.
-        fs::create_dir_all(base.join("huggingface/hub")).unwrap();
+        make_dirs(base.join("huggingface/hub"));
         fs::write(base.join("huggingface/hub/model.bin"), vec![0u8; 4096]).unwrap();
-        fs::create_dir_all(base.join("mozilla")).unwrap();
+        make_dirs(base.join("mozilla"));
         fs::write(base.join("mozilla/thumb.png"), b"junk").unwrap();
 
         let protected = protected_cache_names(&base, &[], false);
@@ -3331,7 +3332,7 @@ mod tests {
         ];
         for file in kept.iter().chain(disposable.iter()) {
             let path = base.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            make_dirs(path.parent().unwrap());
             fs::write(&path, b"x").unwrap();
         }
 
@@ -3567,7 +3568,7 @@ mod tests {
         use std::fs;
         let base = TestDir::new("portage");
         let build = base.join("portage");
-        fs::create_dir_all(build.join("sys-devel/gcc-13/work")).unwrap();
+        make_dirs(build.join("sys-devel/gcc-13/work"));
         fs::write(build.join("sys-devel/gcc-13/work/a.o"), vec![0u8; 4096]).unwrap();
         fs::write(build.join("stale.log"), vec![0u8; 512]).unwrap();
 
@@ -3744,7 +3745,7 @@ mod tests {
     fn leftovers(name: &str) -> (TestDir, PathBuf) {
         let base = TestDir::new(&format!("sweep_{name}"));
         let build = base.join("portage");
-        std::fs::create_dir_all(build.join("sys-devel/gcc-13/work")).unwrap();
+        make_dirs(build.join("sys-devel/gcc-13/work"));
         std::fs::write(build.join("sys-devel/gcc-13/work/a.o"), vec![0u8; 4096]).unwrap();
         (base, build)
     }
@@ -3797,7 +3798,7 @@ mod tests {
     fn test_the_sweep_asks_nothing_of_a_tree_with_nothing_in_it() {
         let base = TestDir::new("sweep_empty");
         let build = base.join("portage");
-        std::fs::create_dir_all(&build).unwrap();
+        make_dirs(&build);
         let freed = clear_build_leftovers(
             &build,
             false,
@@ -3868,7 +3869,7 @@ mod tests {
     fn test_cache_base_is_dot_cache_unless_xdg_says_otherwise() {
         let d = TestDir::new("default");
         let home = d.join("home");
-        std::fs::create_dir_all(home.join(".cache")).unwrap();
+        make_dirs(home.join(".cache"));
         let ctx = cache_ctx(&home);
         let standard = CacheBase::Standard(home.join(".cache"));
         // Unset, empty, and a relative value (which the XDG spec says to ignore).
@@ -3881,7 +3882,7 @@ mod tests {
     fn test_a_missing_cache_dir_is_absent_not_refused() {
         let d = TestDir::new("absent");
         let home = d.join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        make_dirs(&home);
         let ctx = cache_ctx(&home);
         assert_eq!(
             cache_base_from(&ctx, Some(&home), None),
@@ -3906,7 +3907,7 @@ mod tests {
         );
         // XDG_CACHE_HOME alone is enough, as it always was.
         let elsewhere = d.join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
+        make_dirs(&elsewhere);
         assert_eq!(
             cache_base_from(&ctx, None, Some(elsewhere.as_os_str())),
             CacheBase::Relocated(elsewhere)
@@ -3918,8 +3919,8 @@ mod tests {
         let d = TestDir::new("moved");
         let home = d.join("home");
         let moved = d.join("data/cache");
-        std::fs::create_dir_all(home.join(".cache")).unwrap();
-        std::fs::create_dir_all(&moved).unwrap();
+        make_dirs(home.join(".cache"));
+        make_dirs(&moved);
         let ctx = cache_ctx(&home);
         assert_eq!(
             cache_base_from(&ctx, Some(&home), Some(moved.as_os_str())),
@@ -3933,7 +3934,7 @@ mod tests {
         let d = TestDir::new("samething");
         let home = d.join("home");
         let default = home.join(".cache");
-        std::fs::create_dir_all(&default).unwrap();
+        make_dirs(&default);
         // Writable by everyone: fine as the default, refused as a stranger's.
         std::fs::set_permissions(&default, std::fs::Permissions::from_mode(0o777)).unwrap();
         symlink(&default, d.join("alias")).unwrap();
@@ -3951,7 +3952,7 @@ mod tests {
     fn test_xdg_pointing_at_home_or_above_is_refused() {
         let d = TestDir::new("athome");
         let home = d.join("home");
-        std::fs::create_dir_all(home.join(".cache")).unwrap();
+        make_dirs(home.join(".cache"));
         let ctx = cache_ctx(&home);
 
         let why = refusal(cache_base_from(&ctx, Some(&home), Some(home.as_os_str())));
@@ -3966,11 +3967,11 @@ mod tests {
     fn test_xdg_pointing_at_settings_or_documents_is_refused() {
         let d = TestDir::new("reserved");
         let home = d.join("home");
-        std::fs::create_dir_all(home.join(".cache")).unwrap();
+        make_dirs(home.join(".cache"));
         let ctx = cache_ctx(&home);
         for name in [".config", ".local/share", "Documents", ".ssh"] {
             let dir = home.join(name);
-            std::fs::create_dir_all(&dir).unwrap();
+            make_dirs(&dir);
             let why = refusal(cache_base_from(&ctx, Some(&home), Some(dir.as_os_str())));
             assert!(why.starts_with("XDG_CACHE_HOME="), "{name}: {why}");
         }
@@ -3982,8 +3983,8 @@ mod tests {
         let d = TestDir::new("others");
         let home = d.join("home");
         let moved = d.join("cache");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&moved).unwrap();
+        make_dirs(&home);
+        make_dirs(&moved);
         std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o777)).unwrap();
         let ctx = cache_ctx(&home);
         let why = refusal(cache_base_from(&ctx, Some(&home), Some(moved.as_os_str())));
@@ -4004,7 +4005,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         let d = TestDir::new("sneaky");
         let home = d.join("home");
-        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        make_dirs(home.join("Documents"));
         symlink(home.join("Documents"), home.join(".cache")).unwrap();
         let ctx = cache_ctx(&home);
         let why = refusal(cache_base_from(&ctx, Some(&home), None));
@@ -4084,7 +4085,7 @@ mod tests {
         let tmp = TestDir::new("flatpak-sweep");
         let touch = |path: &str| {
             let path = tmp.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            make_dirs(path.parent().unwrap());
             fs::write(path, b"x").unwrap();
         };
         // Flatpak's own: a directory directly in tmp, with a tree in it.
@@ -4341,7 +4342,7 @@ i | other | libfoo | 2 | x86_64
         let data: Vec<u8> = (0..64 * 1024u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
-        fs::create_dir_all(cache.join("clone")).unwrap();
+        make_dirs(cache.join("clone"));
         fs::write(cache.join("clone/pkg"), &data).unwrap();
 
         // What the command removes is what is counted as freed.
@@ -4351,7 +4352,7 @@ i | other | libfoo | 2 | x86_64
         assert!(!cache.join("clone").exists());
 
         // A command that fails frees nothing, and the deep one behind it is not tried.
-        fs::create_dir_all(cache.join("clone")).unwrap();
+        make_dirs(cache.join("clone"));
         fs::write(cache.join("clone/pkg"), &data).unwrap();
         let marker = d.join("deep-ran");
         let deep = format!("touch '{}'", marker.display());
@@ -4366,10 +4367,9 @@ i | other | libfoo | 2 | x86_64
 
     #[test]
     fn test_a_deep_clean_runs_when_asked_for_and_not_on_a_yes_alone() {
-        use std::fs;
         let d = TestDir::new("helper_deep");
         let cache = d.join("paru");
-        fs::create_dir_all(&cache).unwrap();
+        make_dirs(&cache);
         let marker = d.join("deep-ran");
         let deep = format!("touch '{}'", marker.display());
         let helper = helper_running("true", Some(&deep));
@@ -4396,7 +4396,7 @@ i | other | libfoo | 2 | x86_64
             Ok(mode @ ("good" | "bad")) => {
                 let d = TestDir::new("deep_child");
                 let cache = d.join("sh");
-                std::fs::create_dir_all(&cache).unwrap();
+                make_dirs(&cache);
                 let deep = if mode == "good" { "true" } else { "exit 1" };
                 let helper = helper_running("true", Some(deep));
                 let before = utils::failure_count();
@@ -4428,9 +4428,9 @@ i | other | libfoo | 2 | x86_64
         use std::fs;
         let d = TestDir::new("aura");
         let aura_dir = d.join("aura");
-        fs::create_dir_all(aura_dir.join("builds")).unwrap();
+        make_dirs(aura_dir.join("builds"));
         fs::write(aura_dir.join("builds/leftover"), vec![0u8; 2048]).unwrap();
-        fs::create_dir_all(aura_dir.join("snapshots")).unwrap();
+        make_dirs(aura_dir.join("snapshots"));
         fs::write(aura_dir.join("snapshots/restore.json"), vec![0u8; 512]).unwrap();
         let aura = crate::detect::AurHelper {
             bin: "aura",
@@ -4478,7 +4478,7 @@ i | other | libfoo | 2 | x86_64
         assert_ne!(file, 70_000);
 
         // A directory: what is in it, and nothing for itself.
-        fs::create_dir_all(base.join("dir/sub")).unwrap();
+        make_dirs(base.join("dir/sub"));
         fs::write(base.join("dir/sub/inner"), data(70_000)).unwrap();
         assert_eq!(
             entry_size(&base.join("dir"), &none),
@@ -4640,7 +4640,7 @@ i | other | libfoo | 2 | x86_64
         let base = TestDir::new("entry-size-mounts");
         let put = |name: &str, len: usize| {
             let path = base.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            make_dirs(path.parent().unwrap());
             fs::write(&path, vec![1u8; len]).unwrap();
             utils::allocated(&fs::symlink_metadata(&path).unwrap())
         };
@@ -4670,7 +4670,7 @@ i | other | libfoo | 2 | x86_64
         fs::write(base.join("_usr_bin_foo.1000.crash"), vec![0u8; 100]).unwrap();
         fs::write(base.join("_usr_bin_bar.1000.uploaded"), vec![0u8; 50]).unwrap();
         // ...and a kdump-style subdir with a big vmcore that must NOT be counted.
-        fs::create_dir_all(base.join("202607091200")).unwrap();
+        make_dirs(base.join("202607091200"));
         fs::write(base.join("202607091200/vmcore"), vec![0u8; 100_000]).unwrap();
 
         let on_disk = |name: &str| utils::allocated(&fs::metadata(base.join(name)).unwrap());
@@ -4779,7 +4779,7 @@ i | other | libfoo | 2 | x86_64
         use std::os::unix::fs::symlink;
         let base = TestDir::new("distfiles-no");
         let real = base.join("real");
-        std::fs::create_dir_all(&real).unwrap();
+        make_dirs(&real);
         let link = base.join("distfiles");
         symlink(&real, &link).unwrap();
 
@@ -4808,7 +4808,7 @@ i | other | libfoo | 2 | x86_64
         use std::os::unix::fs::symlink;
         let base = TestDir::new("distfiles-yes");
         let real = base.join("real");
-        std::fs::create_dir_all(&real).unwrap();
+        make_dirs(&real);
         let link = base.join("distfiles");
         symlink(&real, &link).unwrap();
 
@@ -4843,7 +4843,7 @@ i | other | libfoo | 2 | x86_64
         use std::os::unix::ffi::OsStrExt;
         let base = TestDir::new("distfiles-bytes");
         let odd = base.join(OsStr::from_bytes(b"dist\xff"));
-        std::fs::create_dir_all(&odd).unwrap();
+        make_dirs(&odd);
         let verdicts = distfiles_without_eclean(
             &bare_machine(),
             &odd,
@@ -4863,7 +4863,7 @@ i | other | libfoo | 2 | x86_64
         let base = TestDir::new("distfiles-legacy");
         let usr = base.join("usr");
         let distfiles = usr.join("portage/distfiles");
-        std::fs::create_dir_all(&distfiles).unwrap();
+        make_dirs(&distfiles);
         let mut machine = bare_machine();
         machine.system_trees = vec![usr.clone()];
         machine.cache_places = vec![usr.join("portage")];
@@ -4898,9 +4898,9 @@ i | other | libfoo | 2 | x86_64
         for replacement in ["directory", "link"] {
             let base = TestDir::new(&format!("distfiles-replaced-{replacement}"));
             let distfiles = base.join("distfiles");
-            std::fs::create_dir_all(&distfiles).unwrap();
+            make_dirs(&distfiles);
             let elsewhere = base.join("elsewhere");
-            std::fs::create_dir_all(&elsewhere).unwrap();
+            make_dirs(&elsewhere);
             let verdicts = distfiles_without_eclean(
                 &bare_machine(),
                 &distfiles,
@@ -4935,8 +4935,8 @@ i | other | libfoo | 2 | x86_64
         let base = TestDir::new("chosen-yes");
         let home = base.join("home");
         let cache = base.join("cache");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(cache.join("a")).unwrap();
+        make_dirs(&home);
+        make_dirs(cache.join("a"));
         std::fs::write(cache.join("a/file"), "data").unwrap();
         std::fs::write(cache.join("b"), "data").unwrap();
         std::fs::write(cache.join("kept"), "data").unwrap();
@@ -4956,8 +4956,8 @@ i | other | libfoo | 2 | x86_64
             let base = TestDir::new(&format!("chosen-replaced-{replacement}"));
             let home = base.join("home");
             let cache = base.join("cache");
-            std::fs::create_dir_all(&home).unwrap();
-            std::fs::create_dir_all(&cache).unwrap();
+            make_dirs(&home);
+            make_dirs(&cache);
             std::fs::write(cache.join("b"), "data").unwrap();
             let vetted = roots::vet(&cache_ctx(&home), &cache, roots::Source::Env).unwrap();
             let chosen = vec![(cache.join("b"), 4, false)];
@@ -4965,7 +4965,7 @@ i | other | libfoo | 2 | x86_64
             // Moved away, and something with the same names put in its place.
             std::fs::rename(&cache, base.join("moved")).unwrap();
             let other = base.join("other");
-            std::fs::create_dir_all(&other).unwrap();
+            make_dirs(&other);
             std::fs::write(other.join("b"), "not this one").unwrap();
             if replacement == "link" {
                 symlink(&other, &cache).unwrap();

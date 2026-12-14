@@ -49,7 +49,7 @@ fn report(out: &Output) -> String {
 
 /// Put 64 KiB into `dir`, standing in for a tool's cache.
 fn fill_cache(dir: &Path) {
-    fs::create_dir_all(dir.join("data")).unwrap();
+    fixture::make_dirs(dir.join("data"));
     fs::write(dir.join("data/blob"), vec![7u8; 64 * 1024]).unwrap();
 }
 

@@ -77,7 +77,7 @@ impl Drop for TestDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{copy_executable, write_executable};
+    use crate::fixture::{copy_executable, make_dirs, write_executable};
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::process::Command;
     use std::sync::atomic::AtomicBool;
@@ -176,6 +176,43 @@ mod tests {
 
     /// Stops the threads that start programs when the test is over, a failed
     /// test included.
+    #[test]
+    fn test_the_directories_made_for_a_test_are_not_writable_by_anyone_under_any_umask() {
+        const ME: &str =
+            "testdir::tests::test_the_directories_made_for_a_test_are_not_writable_by_anyone_under_any_umask";
+        const CHILD: &str = "OXI_UMASK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // The same test again, in a process that starts with an umask of 0.
+            let out = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    r#"umask 0; exec "$0" --exact "$1" --nocapture --test-threads=1"#,
+                ])
+                .arg(std::env::current_exe().unwrap())
+                .arg(ME)
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let dir = TestDir::new("umask_zero");
+        let mode = |rel: &str| fs::metadata(dir.join(rel)).unwrap().permissions().mode() & 0o777;
+        // What `create_dir_all` makes of it, which is why `make_dirs` is there.
+        fs::create_dir_all(dir.join("plain/below")).unwrap();
+        assert_eq!((mode("plain"), mode("plain/below")), (0o777, 0o777));
+        make_dirs(dir.join("made/below"));
+        assert_eq!((mode("made"), mode("made/below")), (0o755, 0o755));
+        // A directory that is there already is left as it is.
+        make_dirs(dir.join("made"));
+        assert_eq!(mode("made"), 0o755);
+    }
+
     struct Stop<'a>(&'a AtomicBool);
 
     impl Drop for Stop<'_> {

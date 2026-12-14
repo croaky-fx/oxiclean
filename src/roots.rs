@@ -380,11 +380,12 @@ fn not_plainly_the_users(ctx: &Context, md: &fs::Metadata) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::make_dirs;
     use crate::testdir::TestDir;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn mkdir(path: impl AsRef<Path>) -> PathBuf {
-        fs::create_dir_all(path.as_ref()).unwrap();
+        make_dirs(path.as_ref());
         path.as_ref().to_path_buf()
     }
 
