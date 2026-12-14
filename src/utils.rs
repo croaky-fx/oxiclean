@@ -2391,6 +2391,7 @@ pub fn plain(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::write_executable;
     use crate::testdir::TestDir;
     use std::fs;
     use std::path::PathBuf;
@@ -3580,8 +3581,7 @@ mod tests {
     /// program named after it, and there is none called `dotnet`.
     fn sh_as(dir: &Path, name: &str) -> PathBuf {
         let tool = dir.join(name);
-        fs::write(&tool, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&tool, b"#!/bin/sh\nexec /bin/sh \"$@\"\n");
         tool
     }
 

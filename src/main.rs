@@ -2,6 +2,8 @@ mod clean;
 mod detect;
 mod dev;
 mod doctor;
+#[cfg(test)]
+mod fixture;
 mod mounts;
 mod roots;
 #[cfg(test)]

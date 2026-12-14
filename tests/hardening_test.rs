@@ -7,13 +7,16 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+
+#[path = "../src/fixture.rs"]
+mod fixture;
 
 /// A fresh scratch directory, unique to this test and this process.
 fn scratch(name: &str) -> PathBuf {
@@ -27,13 +30,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Write `body` to `path` as an executable script, creating parent directories.
 fn write_exec(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(path)
-        .unwrap();
-    file.write_all(body.as_bytes()).unwrap();
+    fixture::write_executable(path, body.as_bytes());
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -1438,9 +1435,7 @@ fn test_update_fails_closed_and_leaves_the_binary_alone() {
     // the real build output.
     let exe = sb.bin.join("oxiclean");
     let built = env!("CARGO_BIN_EXE_oxiclean");
-    fs::hard_link(built, &exe)
-        .or_else(|_| fs::copy(built, &exe).map(|_| ()))
-        .unwrap();
+    fs::hard_link(built, &exe).unwrap_or_else(|_| fixture::copy_executable(Path::new(built), &exe));
     let before = fs::metadata(&exe).unwrap();
 
     let out = sb
@@ -2227,7 +2222,7 @@ impl Machine {
         fs::write(dir.join("calls.log"), "").unwrap();
         // The mount tool is copied out of reach of the /usr/bin that gets covered.
         if let Some(mount) = real_tool("mount") {
-            fs::copy(mount, dir.join("tools/mount")).unwrap();
+            fixture::copy_executable(&mount, &dir.join("tools/mount"));
         }
         let machine = Machine { dir };
         machine.take_from_the_real_one(&["sh"]);
@@ -2238,7 +2233,7 @@ impl Machine {
     fn take_from_the_real_one(&self, names: &[&str]) {
         for name in names {
             let real = real_tool(name).unwrap_or_else(|| panic!("this machine has no {name}"));
-            fs::copy(real, self.dir.join("bin").join(name)).unwrap();
+            fixture::copy_executable(&real, &self.dir.join("bin").join(name));
         }
     }
 

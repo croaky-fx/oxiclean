@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[path = "../src/fixture.rs"]
+mod fixture;
+
 /// A home directory made for one test, and removed when the test is over.
 struct Home {
     dir: PathBuf,
@@ -68,10 +71,10 @@ impl Home {
     /// A tool of the person's own, found through the home's `PATH`: a shell
     /// script that runs `body`.
     fn tool(&self, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let path = self.path(&format!(".local/bin/{name}"));
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture::write_executable(
+            &self.path(&format!(".local/bin/{name}")),
+            format!("#!/bin/sh\n{body}\n").as_bytes(),
+        );
     }
 
     /// Whether there is anything at `rel`; a link counts, and is not followed.
@@ -914,7 +917,12 @@ fn test_the_doctor_hides_the_home_under_the_name_of_the_program_and_the_one_of_h
     let linked = route.path("home");
     symlink(&home.dir, &linked).unwrap();
     fs::create_dir_all(home.path("bin")).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_oxiclean"), home.path("bin/oxiclean")).unwrap();
+    // A link to the program that was built, which the home shares a file system
+    // with. Only where that cannot be is it copied, and then by a process of its
+    // own: see `fixture`.
+    let built = Path::new(env!("CARGO_BIN_EXE_oxiclean"));
+    let program = home.path("bin/oxiclean");
+    fs::hard_link(built, &program).unwrap_or_else(|_| fixture::copy_executable(built, &program));
 
     let ask = |args: &[&str]| {
         Command::new(home.path("bin/oxiclean"))
