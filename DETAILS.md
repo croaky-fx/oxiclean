@@ -619,7 +619,9 @@ oxiclean/
     ├── mounts.rs   # What is mounted where (/proc/self/mountinfo)
     ├── roots.rs    # Which directories may be emptied
     ├── update.rs   # Self-update (--update): GitHub check, signature, swap
-    └── utils.rs    # Command execution, trusted resolution, file ops
+    ├── utils.rs    # Command execution, trusted resolution, file ops
+    ├── testdir.rs  # Tests only: a directory of its own for a test
+    └── fixture.rs  # Tests only: the programs a test runs and the directories it makes
 ```
 
 ---
@@ -633,7 +635,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-528 unit tests, 35 tests of the command line (`tests/cli_test.rs`) and 76 that run
+533 unit tests, 35 tests of the command line (`tests/cli_test.rs`) and 76 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:
@@ -717,6 +719,21 @@ home that is not root's, and root with a `PATH` that others can write to all run
 end to end this way. These tests skip where a user cannot have a namespace, where
 `/usr` cannot be made writable for the run (image-based systems), and, for the
 "home that is not root's" ones, where the tests already run as real root.
+
+**Programs and directories a test sets up.** A file that any process has open for
+writing cannot be run: the system refuses it with "Text file busy". A test that
+writes a program and runs it at once is refused when a thread of another test
+starts a process in that moment, because the new process is handed a copy of every
+open file until it has started its own program. So a test does not write a program
+itself: `src/fixture.rs` has a process of its own write the file, or copy it, and
+waits until that process is gone. Directories depend on the machine in another way.
+`create_dir_all` makes them `0o777` minus the umask, so with an umask of 0 anyone can
+write to them, and oxiclean refuses to clean a cache that anyone can write to. The
+directories the program looks at are made with `make_dirs` from the same file, which
+gives them `0o755` at most. The unit tests and both test crates in `tests/` use that
+one file. The tests that run the real binary work below the target directory, or
+below the temporary directory when the target directory is inside `/dev`, `/proc` or
+`/sys` (a build in `/dev/shm`), since the program empties nothing in those trees.
 
 **Distributions.** CI runs the whole test suite in a container of each of Arch
 Linux, Debian, Ubuntu, Fedora, openSUSE and Alpine, as an ordinary user and again
