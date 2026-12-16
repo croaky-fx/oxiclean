@@ -149,8 +149,10 @@ the Release workflow runs the same test before building.
 
 If anything changes after you signed (a binary rebuilt, say), the old signature
 no longer matches: rebuild, then run the script again; it replaces the signature
-on the draft. Once a release is published, treat it as final and never replace
-its files; the script refuses to touch one. Fix forward with a higher version.
+on the draft. Running the workflow again for the same tag replaces the draft
+itself. Once a release is published, treat it as final and never replace its
+files; the script and the workflow both refuse to touch one. Fix forward with a
+higher version.
 
 ## The AUR package
 

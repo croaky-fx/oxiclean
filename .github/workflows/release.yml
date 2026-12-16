@@ -105,16 +105,30 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          # A draft, so nobody (install.sh and `oxiclean --update` included)
-          # sees it until the checksum list has been signed offline with
-          # scripts/sign-release.sh and the draft has been published by hand.
-          # See RELEASING.md.
-          draft: true
-          files: |
-            artifacts/oxiclean-x86_64-linux-gnu/oxiclean-x86_64-linux-gnu
-            artifacts/oxiclean-x86_64-linux-musl/oxiclean-x86_64-linux-musl
-            artifacts/oxiclean-aarch64-linux-gnu/oxiclean-aarch64-linux-gnu
-            artifacts/oxiclean-aarch64-linux-musl/oxiclean-aarch64-linux-musl
+      - name: Create the draft release
+        # A draft, so nobody (install.sh and `oxiclean --update` included)
+        # sees it until the checksum list has been signed offline with
+        # scripts/sign-release.sh and the draft has been published by hand.
+        # See RELEASING.md. Drafts left by an earlier run for this tag are
+        # replaced, signature included. If a release for the tag is already
+        # published, nothing is touched and the step fails.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          releases=$(gh api "repos/$GH_REPO/releases" --paginate \
+            --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | "\(.draft) \(.id)"')
+          if grep -q '^false ' <<<"$releases"; then
+            echo "$GITHUB_REF_NAME is already published; leaving it alone" >&2
+            exit 1
+          fi
+          for id in $(awk '{print $2}' <<<"$releases"); do
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "" \
+            artifacts/oxiclean-x86_64-linux-gnu/oxiclean-x86_64-linux-gnu \
+            artifacts/oxiclean-x86_64-linux-musl/oxiclean-x86_64-linux-musl \
+            artifacts/oxiclean-aarch64-linux-gnu/oxiclean-aarch64-linux-gnu \
+            artifacts/oxiclean-aarch64-linux-musl/oxiclean-aarch64-linux-musl \
             artifacts/WHATSNEW.txt/WHATSNEW.txt
