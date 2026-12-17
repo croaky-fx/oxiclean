@@ -36,6 +36,9 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# TLS is rustls with ring (see update.rs). aws-lc is a large C library that
+# ureq made its default in 3.6: it has to be brought in on purpose, or not at all.
+deny = [{ crate = "aws-lc-rs" }, { crate = "aws-lc-sys" }]
 
 # Crates come from crates.io and nowhere else.
 [sources]

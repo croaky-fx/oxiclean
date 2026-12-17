@@ -240,6 +240,7 @@ dependencies = [
  "colored",
  "minisign-verify",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "ureq",

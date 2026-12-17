@@ -555,6 +555,21 @@ trait Fetch {
     ) -> Result<Vec<u8>, FetchError>;
 }
 
+/// TLS for the updater: rustls with the `ring` provider, given to ureq here
+/// instead of left to its default, which has been aws-lc since ureq 3.6.
+///
+/// rustls marks `ring::default_provider` deprecated because the ring provider
+/// has no post-quantum key exchange. Nothing here needs one: what is fetched is
+/// public, and what gets installed is checked against a signature and a hash.
+fn tls_config() -> ureq::tls::TlsConfig {
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
+        .build()
+}
+
 struct Http {
     agent: ureq::Agent,
 }
@@ -571,6 +586,7 @@ impl Http {
         let mut config = ureq::Agent::config_builder()
             .https_only(https_only)
             .max_redirects(5)
+            .tls_config(tls_config())
             .user_agent(user_agent());
         if !use_env_proxy {
             config = config.proxy(None);
