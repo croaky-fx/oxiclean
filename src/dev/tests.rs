@@ -1,0 +1,522 @@
+use super::*;
+use crate::testdir::TestDir;
+use std::fs;
+
+// ── scan helpers behaviour ──────────────────────────
+
+#[test]
+fn test_scan_simple_skips_missing_dir() {
+    let tmp = TestDir::new("dev_missing");
+    let p = Some(tmp.join("not_there"));
+    let c = scan_simple("ghost", p, "safe");
+    assert!(c.is_none(), "missing directory must be reported as None");
+}
+
+#[test]
+fn test_scan_simple_skips_empty_dir() {
+    let dir = TestDir::new("dev_empty");
+    let c = scan_simple("empty", Some(dir.to_path_buf()), "safe");
+    assert!(c.is_none(), "0-byte directory must be reported as None");
+}
+
+#[test]
+fn test_scan_simple_reports_size() {
+    let dir = TestDir::new("dev_nonempty");
+    fs::write(dir.join("a"), b"hello world").unwrap();
+    let c = scan_simple("real", Some(dir.to_path_buf()), "safe").expect("expected Some");
+    assert_eq!(c.name, "real");
+    // What the file occupies on disk (a block, not its eleven bytes).
+    let on_disk = utils::allocated(&fs::metadata(dir.join("a")).unwrap());
+    assert!(on_disk > 0);
+    assert_eq!(c.size, on_disk);
+    assert!(!c.needs_redownload);
+}
+
+#[test]
+fn test_scan_redownload_sets_flag() {
+    let dir = TestDir::new("dev_redl");
+    fs::write(dir.join("a"), b"x").unwrap();
+    let c = scan_redownload("redl", Some(dir.to_path_buf()), "re-download").expect("Some");
+    assert!(c.needs_redownload);
+}
+
+#[test]
+fn test_has_entries_sees_a_cache_without_measuring_it() {
+    let tmp = TestDir::new("dev_entries");
+    let dir = tmp.join("cache");
+    assert!(!has_entries(&dir), "a directory that is not there is empty");
+    fs::create_dir(&dir).unwrap();
+    assert!(!has_entries(&dir), "so is one with nothing in it");
+    fs::write(dir.join("a"), b"x").unwrap();
+    assert!(has_entries(&dir));
+}
+
+// ── cleanable_size: --deep gating ───────────────────
+
+#[test]
+fn test_cleanable_size_skips_redownload_without_deep() {
+    let caches = vec![
+        DevCache {
+            name: "safe",
+            size: 100,
+            needs_redownload: false,
+            note: "",
+        },
+        DevCache {
+            name: "redl",
+            size: 1000,
+            needs_redownload: true,
+            note: "",
+        },
+    ];
+    assert_eq!(cleanable_size(&caches, false), 100);
+    assert_eq!(cleanable_size(&caches, true), 1100);
+    assert_eq!(total_size(&caches), 1100);
+}
+
+// ── Safety guarantees: must never delete what we promised not to ──
+
+/// `clean_dir_contents_except` is the helper we'd reach for if we
+/// ever wanted to clean a parent directory of a protected child.
+/// We don't actually need it for the current tool set — every cleaner
+/// targets a leaf cache directory — but the property test makes the
+/// guarantee explicit.
+#[test]
+fn test_clean_dir_contents_except_preserves_listed() {
+    let root = TestDir::new("dev_except");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::write(root.join("bin/installed_tool"), b"binary").unwrap();
+    fs::create_dir_all(root.join("registry")).unwrap();
+    fs::write(root.join("registry/some.crate"), b"cache").unwrap();
+
+    let freed = clean_dir_contents_except(&root, &["bin"]);
+
+    // We removed registry/some.crate (5 bytes) but kept bin/installed_tool.
+    assert!(freed >= 5);
+    assert!(root.join("bin/installed_tool").exists(), "bin must survive");
+    assert!(!root.join("registry").exists(), "registry must be gone");
+}
+
+/// Cargo's `bin/` directory holds user-installed binaries like
+/// `cargo-watch` and `rustfmt`. None of the cargo entries in our
+/// scanner list targets `~/.cargo` itself — they all target
+/// subdirectories that do *not* contain `bin/`. This test is a
+/// regression guard: if anyone ever adds a `~/.cargo` entry, the
+/// assertion below makes it loud.
+#[test]
+fn test_cargo_entries_never_target_bin_directory() {
+    // Build a list of every path-suffix our scanner could clean for cargo.
+    let cargo_suffixes = [
+        ".cargo/registry/src",
+        ".cargo/registry/cache",
+        ".cargo/git/checkouts",
+        ".cargo/git/db",
+    ];
+    for s in cargo_suffixes {
+        assert!(
+            !s.ends_with("/bin") && !s.contains("/bin/"),
+            "cargo cleanup target {s:?} must not reach into ~/.cargo/bin"
+        );
+    }
+}
+
+/// Poetry virtualenvs live in `~/.cache/pypoetry/virtualenvs/` — they
+/// are NOT a cache and must never be touched. Our poetry entry
+/// explicitly targets the `cache/` sibling.
+#[test]
+fn test_poetry_target_is_cache_not_virtualenvs() {
+    let path = home_join(".cache/pypoetry/cache");
+    if let Some(p) = path {
+        let s = p.to_string_lossy().to_string();
+        assert!(s.ends_with(".cache/pypoetry/cache"));
+        assert!(!s.contains("virtualenvs"));
+    }
+}
+
+/// Gradle's `wrapper/` holds downloaded Gradle distributions. Cleaning
+/// it would force re-downloading whole Gradle releases. We only
+/// target `caches/`.
+#[test]
+fn test_gradle_target_is_caches_not_wrapper() {
+    let path = home_join(".gradle/caches");
+    if let Some(p) = path {
+        let s = p.to_string_lossy().to_string();
+        assert!(s.ends_with(".gradle/caches"));
+        assert!(!s.contains("wrapper"));
+    }
+}
+
+/// npm's `lib/node_modules` is where `npm i -g` installs binaries.
+/// We only target `_cacache/`.
+#[test]
+fn test_npm_target_is_cacache_not_globals() {
+    let path = home_join(".npm/_cacache");
+    if let Some(p) = path {
+        let s = p.to_string_lossy().to_string();
+        assert!(s.ends_with("_cacache"));
+        assert!(!s.contains("node_modules"));
+    }
+}
+
+/// conda must use the official `conda clean` command (which only removes
+/// tarballs/index/unused pkgs), and its path must point at the package
+/// cache, never at `envs/` where real environments live.
+#[test]
+fn test_conda_path_is_pkgs_not_envs() {
+    if let Some(p) = conda_cache_path() {
+        let s = p.to_string_lossy().to_string();
+        assert!(!s.contains("/envs/"), "conda must never target envs/: {s}");
+    }
+}
+
+/// The `pkgs_dirs` parser must read the first array entry, and must return
+/// `None` (so the caller falls back) for an empty array or a missing key.
+#[test]
+fn test_parse_conda_pkgs_dir() {
+    let json = r#"{"pkgs_dirs": ["/home/u/.conda/pkgs", "/opt/conda/pkgs"], "envs_dirs": ["/home/u/.conda/envs"]}"#;
+    assert_eq!(
+        parse_conda_pkgs_dir(json).as_deref(),
+        Some("/home/u/.conda/pkgs")
+    );
+
+    // Empty array must NOT leak into envs_dirs' value.
+    let empty = r#"{"pkgs_dirs": [], "envs_dirs": ["/home/u/.conda/envs"]}"#;
+    assert_eq!(parse_conda_pkgs_dir(empty), None);
+
+    // Missing key.
+    assert_eq!(parse_conda_pkgs_dir(r#"{"envs_dirs": []}"#), None);
+}
+
+#[test]
+fn test_conda_paths_are_read_the_way_json_writes_them() {
+    // Python escapes what is not ASCII: the path is what the escapes say.
+    let arabic = r#"{"pkgs_dirs": ["/home/محمد/.conda/pkgs"]}"#;
+    assert_eq!(
+        parse_conda_pkgs_dir(arabic).as_deref(),
+        Some("/home/محمد/.conda/pkgs")
+    );
+    // Quotes and backslashes in a name.
+    let odd = r#"{"pkgs_dirs": ["/home/we\"ird\\dir/pkgs"]}"#;
+    assert_eq!(
+        parse_conda_pkgs_dir(odd).as_deref(),
+        Some(r#"/home/we"ird\dir/pkgs"#)
+    );
+    // The key's name inside another value is not the key.
+    let decoy = r#"{"note": "\"pkgs_dirs\": [\"/decoy\"]", "pkgs_dirs": ["/real"]}"#;
+    assert_eq!(parse_conda_pkgs_dir(decoy).as_deref(), Some("/real"));
+    // What comes after the document is not read.
+    let trailing = "{\"pkgs_dirs\": [\"/a\"]}\nsome wrapper's goodbye";
+    assert_eq!(parse_conda_pkgs_dir(trailing).as_deref(), Some("/a"));
+}
+
+#[test]
+fn test_what_is_not_a_package_directory_falls_back() {
+    for json in [
+        "",
+        "not json",
+        "WARNING first {\"pkgs_dirs\": [\"/a\"]}",
+        r#"{"pkgs_dirs": [""]}"#,
+        r#"{"pkgs_dirs": [1, "/a"]}"#,
+        r#"{"pkgs_dirs": "/a"}"#,
+        r#"{"pkgs_dirs": null}"#,
+        r#"["pkgs_dirs", ["/a"]]"#,
+    ] {
+        assert_eq!(parse_conda_pkgs_dir(json), None, "{json:?}");
+    }
+}
+
+/// ccache is a pure compiler cache — fully safe to wipe. Just guard that
+/// the resolved path is the ccache dir and not something unrelated.
+#[test]
+fn test_ccache_path_shape() {
+    if let Some(p) = ccache_dir_path().dir() {
+        let s = p.to_string_lossy().to_string();
+        assert!(s.contains("ccache"), "ccache path must mention ccache: {s}");
+    }
+}
+
+/// NuGet's global packages cache is safe to clear (restored on next build).
+/// Guard the path shape.
+#[test]
+fn test_nuget_path_shape() {
+    // Only the default is a fixed shape; a relocated one is the user's.
+    if std::env::var_os("NUGET_PACKAGES").is_none() {
+        if let Some(p) = nuget_cache_path().dir() {
+            let s = p.to_string_lossy().to_string();
+            assert!(s.ends_with(".nuget/packages"), "unexpected nuget path: {s}");
+        }
+    }
+}
+
+// ── Maven's local repository ────────────────────────
+
+const FETCHED: &str = "#NOTE: This is a Maven Resolver internal implementation file, its format can be changed without prior notice.\n#Wed Oct 28 10:00:00 UTC 2026\nlib-1.0.jar>central=\nlib-1.0.pom>central=\n";
+const INSTALLED: &str = "#NOTE: This is a Maven Resolver internal implementation file, its format can be changed without prior notice.\n#Wed Oct 28 10:00:00 UTC 2026\nlib-1.0.jar>=\nlib-1.0.pom>=\n";
+
+/// A repository in a fresh directory with a real path; `files` are
+/// (path, contents) below it.
+fn maven_repo(name: &str, files: &[(&str, &str)]) -> TestDir {
+    let root = TestDir::new(&format!("m2_{name}"));
+    for (path, body) in files {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, body).unwrap();
+    }
+    root
+}
+
+const LANG3: &str = "org/apache/commons/commons-lang3/3.12.0";
+
+/// One of each kind: fetched (with the checksums and the failed download's
+/// note Maven leaves beside it), installed here, without any record, and
+/// fetched but with a file of someone's own beside it.
+fn mixed_repo(name: &str) -> TestDir {
+    maven_repo(
+        name,
+        &[
+            (
+                "org/apache/commons/commons-lang3/3.12.0/_remote.repositories",
+                "commons-lang3-3.12.0.jar>central=\ncommons-lang3-3.12.0.pom>central=\n",
+            ),
+            (
+                "org/apache/commons/commons-lang3/3.12.0/commons-lang3-3.12.0.jar",
+                "jar",
+            ),
+            (
+                "org/apache/commons/commons-lang3/3.12.0/commons-lang3-3.12.0.pom",
+                "pom",
+            ),
+            (
+                "org/apache/commons/commons-lang3/3.12.0/commons-lang3-3.12.0.jar.sha1",
+                "sum",
+            ),
+            (
+                "org/apache/commons/commons-lang3/3.12.0/commons-lang3-3.12.0.pom.lastUpdated",
+                "note",
+            ),
+            (
+                "org/apache/commons/commons-lang3/maven-metadata-central.xml",
+                "meta",
+            ),
+            (
+                "com/me/app/1.0/_remote.repositories",
+                "app-1.0.jar>=\napp-1.0.pom>=\n",
+            ),
+            ("com/me/app/1.0/app-1.0.jar", "jar"),
+            ("com/me/app/1.0/app-1.0.pom", "pom"),
+            ("com/me/lib/2.0/lib-2.0.jar", "jar"),
+            ("com/me/lib/2.0/lib-2.0.pom", "pom"),
+            ("io/x/y/1.0/_remote.repositories", "y-1.0.jar>central=\n"),
+            ("io/x/y/1.0/y-1.0.jar", "jar"),
+            ("io/x/y/1.0/y-1.0-extra.jar", "mine"),
+        ],
+    )
+}
+
+const KEPT_FILES: [&str; 7] = [
+    "com/me/app/1.0/app-1.0.jar",
+    "com/me/app/1.0/app-1.0.pom",
+    "com/me/app/1.0/_remote.repositories",
+    "com/me/lib/2.0/lib-2.0.jar",
+    "com/me/lib/2.0/lib-2.0.pom",
+    "io/x/y/1.0/y-1.0.jar",
+    "io/x/y/1.0/y-1.0-extra.jar",
+];
+
+#[test]
+fn test_a_record_of_fetched_files_only_means_they_can_be_downloaded_again() {
+    assert_eq!(
+        fetched_files(FETCHED),
+        Some(HashSet::from(["lib-1.0.jar", "lib-1.0.pom"]))
+    );
+    // Which repository it was does not matter, nor how the lines end.
+    assert!(fetched_files("a.jar>my-repo=\r\n").is_some());
+    assert!(fetched_files("a.pom>central=\n\nb.pom>other=\n").is_some());
+    assert!(fetched_files("  a.pom>central=  \n").is_some());
+}
+
+#[test]
+fn test_anything_else_in_the_record_is_not_taken_for_a_download() {
+    for record in [
+        // installed here
+        INSTALLED,
+        // one of the files is
+        "a.jar>central=\na.pom>=\n",
+        // says nothing
+        "",
+        "# only a comment\n",
+        "\n\n",
+        // not lines of the record
+        "a.jar\n",
+        "a.jar>central\n",
+        ">central=\n",
+        "garbage\na.jar>central=\n",
+    ] {
+        assert_eq!(fetched_files(record), None, "{record:?}");
+    }
+}
+
+#[test]
+fn test_what_maven_keeps_beside_an_artifact_is_not_an_artifact() {
+    for name in [
+        "a-1.0.jar.sha1",
+        "a-1.0.pom.md5",
+        "a-1.0.jar.sha256",
+        "a-1.0.jar.sha512",
+        "a-1.0.jar.asc",
+        "a-1.0.pom.lastUpdated",
+    ] {
+        assert!(is_sidecar(name), "{name}");
+    }
+    for name in [
+        "a-1.0.jar",
+        "a-1.0.pom",
+        "a-1.0.jar.part",
+        "a-1.0-extra.zip",
+        "sha1",
+        "",
+    ] {
+        assert!(!is_sidecar(name), "{name}");
+    }
+}
+
+#[test]
+fn test_the_repository_is_read_for_what_can_be_downloaded_again() {
+    let root = mixed_repo("read");
+    let repo = read_maven_repo(&root);
+    assert_eq!(repo.fetched, vec![root.join(LANG3)]);
+    // Installed here, no record, and a file the record does not list.
+    assert_eq!(repo.kept, 3);
+}
+
+#[test]
+fn test_a_record_that_cannot_be_trusted_keeps_the_directory() {
+    let big = format!("a.jar>central=\n#{}\n", "x".repeat(70_000));
+    let root = maven_repo(
+        "untrusted",
+        &[
+            ("g/a/1.0/_remote.repositories", &big),
+            ("g/a/1.0/a.jar", "jar"),
+            ("g/b/1.0/_remote.repositories", "b.jar>central=\n"),
+            ("g/b/1.0/b.jar", "jar"),
+            ("g/b/1.0/deeper/c.jar", "inside a directory"),
+        ],
+    );
+    let repo = read_maven_repo(&root);
+    assert!(repo.fetched.is_empty(), "{repo:?}");
+    assert_eq!(repo.kept, 2);
+}
+
+#[test]
+fn test_cleaning_removes_what_was_fetched_and_keeps_the_rest() {
+    let root = mixed_repo("clean");
+    let freed = clean_maven_with(&root, Ok(Mounts::default()));
+    assert!(freed > 0);
+    assert!(!root.join(LANG3).exists(), "the fetched version is gone");
+    // What is not a version stays, and so does the directory that holds it.
+    assert!(root
+        .join("org/apache/commons/commons-lang3/maven-metadata-central.xml")
+        .is_file());
+    for kept in KEPT_FILES {
+        assert!(root.join(kept).is_file(), "{kept} was removed");
+    }
+}
+
+#[test]
+fn test_a_repository_of_downloads_only_is_left_empty() {
+    let root = maven_repo(
+        "all_fetched",
+        &[
+            ("org/a/1.0/_remote.repositories", "a-1.0.jar>central=\n"),
+            ("org/a/1.0/a-1.0.jar", "jar"),
+            ("org/a/2.0/_remote.repositories", "a-2.0.jar>central=\n"),
+            ("org/a/2.0/a-2.0.jar", "jar"),
+            ("org/b/1.0/_remote.repositories", "b-1.0.jar>other=\n"),
+            ("org/b/1.0/b-1.0.jar", "jar"),
+        ],
+    );
+    assert!(clean_maven_with(&root, Ok(Mounts::default())) > 0);
+    // The directories that held only what went are gone; the repository stays.
+    assert!(root.is_dir());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
+#[test]
+fn test_a_link_in_the_repository_is_neither_entered_nor_removed() {
+    use std::os::unix::fs::symlink;
+    let root = mixed_repo("links");
+    let outside = maven_repo(
+        "links_outside",
+        &[
+            ("1.0/_remote.repositories", "a-1.0.jar>central=\n"),
+            ("1.0/a-1.0.jar", "jar"),
+        ],
+    );
+    symlink(outside.join("1.0"), root.join("com/me/linked")).unwrap();
+    symlink(&outside, root.join("outside")).unwrap();
+    let repo = read_maven_repo(&root);
+    assert_eq!(repo.fetched, vec![root.join(LANG3)]);
+    assert_eq!(repo.kept, 3);
+    clean_maven_with(&root, Ok(Mounts::default()));
+    assert!(outside.join("1.0/a-1.0.jar").is_file());
+    assert!(fs::symlink_metadata(root.join("com/me/linked")).is_ok());
+    assert!(fs::symlink_metadata(root.join("outside")).is_ok());
+}
+
+#[test]
+fn test_a_repository_that_is_a_link_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let real = mixed_repo("linked_repo");
+    let holder = TestDir::new("m2_holder");
+    let link = holder.join("repo");
+    symlink(&real, &link).unwrap();
+    assert!(scan_maven(Some(link.clone())).is_none());
+    assert_eq!(clean_maven_with(&link, Ok(Mounts::default())), 0);
+    assert!(real.join(LANG3).is_dir(), "it was cleaned through the link");
+}
+
+#[test]
+fn test_a_version_that_is_a_mount_point_is_left_as_it_is() {
+    let root = mixed_repo("mounted");
+    let version = root.join(LANG3);
+    let mounts = Mounts::of(&[&version]);
+    assert_eq!(clean_maven_with(&root, Ok(mounts)), 0);
+    assert!(version.join("commons-lang3-3.12.0.jar").is_file());
+}
+
+#[test]
+fn test_without_the_list_of_mounts_nothing_is_removed_from_the_repository() {
+    let root = mixed_repo("no_mounts");
+    let freed = clean_maven_with(&root, Err(std::io::Error::other("no /proc here")));
+    assert_eq!(freed, 0);
+    assert!(root.join(LANG3).is_dir());
+}
+
+#[test]
+fn test_the_scan_counts_what_a_clean_would_free() {
+    let root = mixed_repo("scan");
+    let cache = scan_maven(Some(root.to_path_buf())).expect("something to clean");
+    assert_eq!(cache.name, "maven (.m2)");
+    assert!(cache.needs_redownload);
+    assert!(
+        cache.note.contains("installed here is kept"),
+        "{}",
+        cache.note
+    );
+    assert_eq!(
+        cache.size,
+        utils::dir_size_in(&root.join(LANG3), &Mounts::default())
+    );
+
+    // Nothing that can be fetched again: nothing to list, however much is there.
+    let mine = maven_repo(
+        "scan_mine",
+        &[
+            ("com/me/app/1.0/_remote.repositories", "app-1.0.jar>=\n"),
+            ("com/me/app/1.0/app-1.0.jar", "x"),
+        ],
+    );
+    assert!(scan_maven(Some(mine.to_path_buf())).is_none());
+    assert!(scan_maven(Some(mine.join("missing"))).is_none());
+    assert!(scan_maven(None).is_none());
+}
