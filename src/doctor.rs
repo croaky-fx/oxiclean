@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use crate::clean::{self, CacheBase};
 use crate::detect::{self, DiskType, Distro, Privilege};
-use crate::{dev, update, utils, SystemInfo};
+use crate::{dev, keep, update, utils, SystemInfo};
 
 /// Everything the report says, found once. The text in it is already safe to
 /// paste (see [`tilde`]), and plain strings and flags keep what is shown
@@ -40,6 +40,7 @@ pub(crate) struct Facts {
     pub home: Home,
     pub cache: Cache,
     pub moved_caches: Vec<String>,
+    pub keep: Vec<KeepRow>,
     pub path_left_out: Vec<String>,
     pub env_removed: Vec<String>,
 }
@@ -88,6 +89,16 @@ pub(crate) enum Home {
 pub(crate) struct Cache {
     /// `ok`, `absent`, `refused` or `unknown`.
     pub state: &'static str,
+    pub detail: String,
+}
+
+/// One entry of `OXICLEAN_KEEP`, and what it comes to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct KeepRow {
+    pub entry: String,
+    /// `kept`, `kept_anyway`, `left_to_dev`, `not_there`, `outside_cache`,
+    /// `whole_cache`, `not_understood` or `not_checked`.
+    pub status: &'static str,
     pub detail: String,
 }
 
@@ -146,6 +157,7 @@ pub(crate) fn gather(
         home: home_state(),
         cache: cache_state(&tidy, &tidy_path),
         moved_caches: moved_caches(&|name| std::env::var_os(name)),
+        keep: keep_from_env(&tidy),
         path_left_out: path_left_out.iter().map(|p| tidy_path(p)).collect(),
         env_removed: env_removed
             .iter()
@@ -254,6 +266,111 @@ fn moved_caches(var: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
         .filter(|name| var(name).is_some_and(|value| !value.is_empty()))
         .map(|name| name.to_string())
         .collect()
+}
+
+/// What `OXICLEAN_KEEP` comes to on this machine. Every entry is written out,
+/// because a mistyped one is what this is for.
+fn keep_from_env(tidy: &dyn Fn(&str) -> String) -> Vec<KeepRow> {
+    let home = utils::home_dir();
+    keep_for(
+        utils::env_text(keep::ENV),
+        &clean::user_cache_base(),
+        home.as_deref().map(Path::new),
+        tidy,
+        &|path| std::fs::symlink_metadata(path).is_ok(),
+    )
+}
+
+/// What the value of the variable (as [`utils::env_text`] reads it) comes to for
+/// the cache directory `base`.
+fn keep_for(
+    value: Result<Option<String>, String>,
+    base: &CacheBase,
+    home: Option<&Path>,
+    tidy: &dyn Fn(&str) -> String,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Vec<KeepRow> {
+    let Ok(value) = value else {
+        return vec![KeepRow {
+            entry: keep::ENV.to_string(),
+            status: "not_understood",
+            detail: "not valid UTF-8, so it was not read".to_string(),
+        }];
+    };
+    let list = keep::List::parse(&[], value.as_deref());
+    keep_rows(&list, base, home, tidy, exists)
+}
+
+/// What each entry of the list comes to for the cache directory `base`. `exists`
+/// says whether something is there.
+fn keep_rows(
+    list: &keep::List,
+    base: &CacheBase,
+    home: Option<&Path>,
+    tidy: &dyn Fn(&str) -> String,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Vec<KeepRow> {
+    let mut rows: Vec<KeepRow> = list
+        .problems()
+        .iter()
+        .map(|problem| KeepRow {
+            entry: tidy(&problem.given),
+            status: "not_understood",
+            detail: problem.why.to_string(),
+        })
+        .collect();
+    let dir = match base {
+        CacheBase::Standard(path) | CacheBase::Relocated(path) => Some(path.as_path()),
+        _ => None,
+    };
+    let real = dir.and_then(|dir| std::fs::canonicalize(dir).ok());
+    let mut bases: Vec<&Path> = dir.into_iter().collect();
+    bases.extend(real.as_deref().filter(|real| Some(*real) != dir));
+
+    for entry in list.entries() {
+        let (status, detail) = match dir {
+            None => (
+                "not_checked",
+                "the cache directory cannot be used, so this was not checked".to_string(),
+            ),
+            Some(dir) => {
+                let held = entry.held(&bases, home);
+                match (&held, held.entry()) {
+                    (_, Some(name)) if clean::is_left_to_dev(name) => (
+                        "left_to_dev",
+                        format!("--cache leaves {name} alone anyway, and --dev still cleans it"),
+                    ),
+                    (_, Some(name)) if clean::is_spared_anyway(name) => {
+                        ("kept_anyway", format!("--cache never removes {name}"))
+                    }
+                    (_, Some(name)) if !exists(&dir.join(name)) => {
+                        ("not_there", format!("no {name} in the cache directory"))
+                    }
+                    // A place inside an entry: what `--cache` removes is the
+                    // entry, so it is all of it that stays.
+                    (keep::Held::Within(name), _) => (
+                        "kept",
+                        format!("keeps all of {name}: --cache keeps or removes a whole entry"),
+                    ),
+                    (_, Some(_)) => ("kept", "kept".to_string()),
+                    (keep::Held::Everything, None) => (
+                        "whole_cache",
+                        "the cache directory itself: nothing would be cleaned".to_string(),
+                    ),
+                    (_, None) => (
+                        "outside_cache",
+                        "not in the cache directory, which is all --cache cleans".to_string(),
+                    ),
+                }
+            }
+        };
+        rows.push(KeepRow {
+            entry: tidy(&entry.given),
+            status,
+            detail,
+        });
+    }
+    rows
 }
 
 /// `text` with the home directory written as `~`, so that it can be pasted
@@ -441,6 +558,19 @@ pub(crate) fn text(f: &Facts) -> String {
         },
     );
 
+    row(
+        &mut out,
+        "Keep list",
+        &if f.keep.is_empty() {
+            format!("none set ({})", keep::ENV)
+        } else {
+            format!("set ({})", keep::ENV)
+        },
+    );
+    for entry in &f.keep {
+        row(&mut out, "", &format!("{}: {}", entry.entry, entry.detail));
+    }
+
     heading(&mut out, "Environment");
     let (path, variables) = if f.as_root {
         (
@@ -510,6 +640,18 @@ pub(crate) fn json(f: &Facts, schema: u32) -> String {
         Home::NotSet => "not_set",
         Home::NotRoots => "not_roots",
     };
+    let keep: Vec<String> = f
+        .keep
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"entry\":{},\"status\":{},\"detail\":{}}}",
+                s(&row.entry),
+                s(row.status),
+                s(&row.detail)
+            )
+        })
+        .collect();
 
     format!(
         "{{\"version\":{},\
@@ -518,7 +660,7 @@ pub(crate) fn json(f: &Facts, schema: u32) -> String {
          \"run\":{{\"as_root\":{},\"privilege\":{},\"executable\":{},\
          \"updates\":{{\"by\":{},\"instead\":{}}}}},\
          \"tools\":[{}],\
-         \"places\":{{\"home\":{},\"cache\":{{\"state\":{},\"detail\":{}}},\"moved_caches\":{}}},\
+         \"places\":{{\"home\":{},\"cache\":{{\"state\":{},\"detail\":{}}},\"moved_caches\":{},\"keep\":[{}]}},\
          \"root_environment\":{{\"path_entries_left_out\":{},\"variables_removed\":{}}},\
          \"schema\":{},\"status\":\"ok\",\"errors\":[]}}",
         s(&f.version),
@@ -540,6 +682,7 @@ pub(crate) fn json(f: &Facts, schema: u32) -> String {
         s(f.cache.state),
         s(&f.cache.detail),
         list(&f.moved_caches),
+        keep.join(","),
         list(&f.path_left_out),
         list(&f.env_removed),
         schema

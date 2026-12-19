@@ -656,6 +656,72 @@ fn test_partition_never_selects_protected_for_deletion() {
 }
 
 #[test]
+fn test_what_is_asked_to_keep_only_adds_to_what_is_spared() {
+    use std::collections::BTreeSet;
+    let home = TestDir::new("keep_adds");
+    let base = home.join(".cache");
+    for name in [
+        "huggingface",
+        "JetBrains",
+        "uv",
+        "mozilla",
+        "chromium",
+        "thumbnails",
+    ] {
+        make_dirs(base.join(name));
+    }
+    let protected = protected_cache_names(&base, &[], false);
+    let names = |paths: &[PathBuf]| -> BTreeSet<String> {
+        paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    let (before, spared_before) = partition_cache_entries(&base, &protected);
+    let before = names(&before);
+    assert!(before.contains("mozilla") && !before.contains("huggingface"));
+
+    let lists: [(&[&str], Option<&str>); 9] = [
+        (&[], None),
+        (&["mozilla"], None),
+        (&[], Some("mozilla:chromium")),
+        (&["huggingface", "uv"], Some("JetBrains")),
+        (&["thumbnails/large"], Some("~/.cache/mozilla/firefox")),
+        (&[], Some("/etc:/home/other/.cache/chromium:nowhere")),
+        (&["mozilla", "mozilla"], Some("mozilla")),
+        (&[], Some("../mozilla:~bob/x")),
+        (&["", ":"], Some("::")),
+    ];
+    for (flag, env) in lists {
+        let flag: Vec<String> = flag.iter().map(|piece| piece.to_string()).collect();
+        let list = keep::List::parse(&flag, env);
+        let asked = list.held(&[base.as_path()], Some(home.as_ref()));
+        let added = keep::names_to_add(&asked, &protected);
+        let kept = with_kept(protected.clone(), &added);
+        let (after, spared_after) = partition_cache_entries(&base, &kept);
+        let after = names(&after);
+
+        // Nothing is removed that was spared before, nor anything new.
+        assert!(after.is_subset(&before), "{flag:?} {env:?}");
+        assert!(
+            spared_before.iter().all(|name| spared_after.contains(name)),
+            "{flag:?} {env:?}"
+        );
+        // What goes missing from the cleaning is what the list holds, and
+        // everything it holds that is there.
+        let held: BTreeSet<String> = asked
+            .iter()
+            .filter_map(|(_, held)| held.entry().map(str::to_string))
+            .filter(|name| base.join(name).exists())
+            .collect();
+        let dropped: BTreeSet<String> = before.difference(&after).cloned().collect();
+        let held_and_cleaned: BTreeSet<String> = held.intersection(&before).cloned().collect();
+        assert_eq!(dropped, held_and_cleaned, "{flag:?} {env:?}");
+        assert!(held.iter().all(|name| spared_after.contains(name)));
+    }
+}
+
+#[test]
 fn test_partition_keeps_application_state_and_model_weights() {
     use std::fs;
     let base = TestDir::new("state");

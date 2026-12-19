@@ -7,7 +7,9 @@
 //! `--dry-run`) stay inside that home. `--all` looks at the whole system, so it
 //! is only ever run as a dry run.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -552,6 +554,385 @@ fn test_a_json_run_reports_what_it_removed() {
         &out,
     );
     home.assert_kept(&["Documents/thesis.txt"], &out);
+}
+
+// ── What --cache keeps: --keep and OXICLEAN_KEEP ──
+
+/// A home with a cache of a few entries and a document, each file 4 KiB.
+fn home_with_cache(name: &str) -> Home {
+    let home = Home::new(name);
+    for rel in MOZILLA
+        .iter()
+        .chain(&CHROMIUM)
+        .chain(&THUMBNAILS)
+        .chain(&MODELS)
+        .chain(&["Documents/thesis.txt"])
+    {
+        home.put(rel);
+    }
+    home
+}
+
+const MOZILLA: [&str; 2] = [
+    ".cache/mozilla/firefox/cache2/entry",
+    ".cache/mozilla/extensions/x",
+];
+const CHROMIUM: [&str; 1] = [".cache/chromium/Default/Cache/data_0"];
+const THUMBNAILS: [&str; 1] = [".cache/thumbnails/large/a.png"];
+const MODELS: [&str; 1] = [".cache/huggingface/hub/model.bin"];
+
+/// `args` run with `OXICLEAN_KEEP` set to `list`.
+fn run_with_keep(home: &Home, args: &[&str], list: &str) -> Output {
+    home.oxiclean(args)
+        .env("OXICLEAN_KEEP", list)
+        .output()
+        .unwrap()
+}
+
+fn succeeded(out: &Output) {
+    assert!(out.status.success(), "{}", report(out));
+}
+
+#[test]
+fn test_what_the_flag_names_is_kept_and_said() {
+    let home = home_with_cache("keep_flag");
+    let out = home.run_ok(&["--cache", "--yes", "--keep", "mozilla"]);
+    home.assert_kept(&MOZILLA, &out);
+    home.assert_kept(&MODELS, &out);
+    home.assert_kept(&["Documents/thesis.txt"], &out);
+    home.assert_removed(&CHROMIUM, &out);
+    home.assert_removed(&THUMBNAILS, &out);
+    assert!(
+        stdout(&out).contains("Kept because of --keep: mozilla"),
+        "{}",
+        report(&out)
+    );
+
+    // `--quiet` leaves the line out and keeps the entry all the same.
+    let quiet = home_with_cache("keep_flag_quiet");
+    let out = quiet.run_ok(&["--cache", "--yes", "--quiet", "--keep", "mozilla"]);
+    quiet.assert_kept(&MOZILLA, &out);
+    quiet.assert_removed(&THUMBNAILS, &out);
+    assert!(!stdout(&out).contains("Kept because"), "{}", report(&out));
+}
+
+#[test]
+fn test_what_the_variable_names_is_kept_and_said() {
+    let home = home_with_cache("keep_env");
+    let out = run_with_keep(&home, &["--cache", "--yes"], "mozilla:chromium");
+    succeeded(&out);
+    home.assert_kept(&MOZILLA, &out);
+    home.assert_kept(&CHROMIUM, &out);
+    home.assert_removed(&THUMBNAILS, &out);
+    assert!(
+        stdout(&out).contains("Kept because of OXICLEAN_KEEP: mozilla, chromium"),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_the_flag_and_the_variable_add_up() {
+    let home = home_with_cache("keep_both");
+    let out = home
+        .oxiclean(&["--cache", "--yes", "--keep", "mozilla"])
+        .env("OXICLEAN_KEEP", "chromium")
+        .output()
+        .unwrap();
+    succeeded(&out);
+    home.assert_kept(&MOZILLA, &out);
+    home.assert_kept(&CHROMIUM, &out);
+    home.assert_removed(&THUMBNAILS, &out);
+    let said = stdout(&out);
+    assert!(said.contains("Kept because of --keep: mozilla"), "{said}");
+    assert!(
+        said.contains("Kept because of OXICLEAN_KEEP: chromium"),
+        "{said}"
+    );
+}
+
+#[test]
+fn test_a_path_keeps_the_whole_entry_it_lies_in() {
+    let home = home_with_cache("keep_path");
+    let full = format!("{}/.cache/chromium/Default", home.dir.display());
+    let list = format!("~/.cache/mozilla/firefox:{full}");
+    let out = run_with_keep(&home, &["--cache", "--yes"], &list);
+    succeeded(&out);
+    // `mozilla/extensions` is kept with `mozilla/firefox`, as `--cache` removes
+    // whole entries of the cache directory.
+    home.assert_kept(&MOZILLA, &out);
+    home.assert_kept(&CHROMIUM, &out);
+    home.assert_removed(&THUMBNAILS, &out);
+}
+
+#[test]
+fn test_a_mistyped_name_keeps_nothing_and_says_nothing() {
+    let home = home_with_cache("keep_typo");
+    let out = home.run_ok(&["--cache", "--yes", "--keep", "mozila"]);
+    home.assert_removed(&MOZILLA, &out);
+    home.assert_removed(&CHROMIUM, &out);
+    home.assert_removed(&THUMBNAILS, &out);
+    assert!(!stdout(&out).contains("Kept because"), "{}", report(&out));
+}
+
+#[test]
+fn test_what_the_cache_spares_anyway_is_not_said_to_be_kept_by_the_list() {
+    let home = home_with_cache("keep_spared");
+    let out = home.run_ok(&["--cache", "--yes", "--keep", "huggingface"]);
+    home.assert_kept(&MODELS, &out);
+    home.assert_removed(&THUMBNAILS, &out);
+    assert!(!stdout(&out).contains("Kept because"), "{}", report(&out));
+}
+
+#[test]
+fn test_a_dry_run_names_what_would_be_kept_and_changes_nothing() {
+    let home = home_with_cache("keep_dry");
+    let out = home.dry_run_changes_nothing(&["--cache", "--dry-run", "--keep", "mozilla"]);
+    let said = stdout(&out);
+    assert!(said.contains("Kept because of --keep: mozilla"), "{said}");
+    // What the preview names is what would go.
+    let named: Vec<&str> = said
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("\u{2022} "))
+        .filter_map(|row| row.split_whitespace().nth(2))
+        .collect();
+    assert!(named.contains(&"chromium"), "{said}");
+    assert!(named.contains(&"thumbnails"), "{said}");
+    assert!(!named.contains(&"mozilla"), "{said}");
+}
+
+#[test]
+fn test_an_entry_that_cannot_be_used_stops_the_run_before_anything_is_removed() {
+    let home = home_with_cache("keep_refused");
+    let before = home.snapshot();
+
+    let out = home.run(&["--cache", "--yes", "--keep", "mozilla:../Documents"]);
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    assert!(
+        stdout(&out).contains("--keep: '../Documents' has .. in it"),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+
+    // The variable is named as the variable.
+    let out = run_with_keep(&home, &["--cache", "--yes"], "mozilla:~bob/x");
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    assert!(
+        stdout(&out).contains("OXICLEAN_KEEP: '~bob/x' "),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+
+    // A value that is not text is no list at all, so it is no list to leave out.
+    let mut command = home.oxiclean(&["--cache", "--yes"]);
+    command.env("OXICLEAN_KEEP", OsStr::from_bytes(b"mozilla:\xff"));
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    assert!(
+        stdout(&out).contains("OXICLEAN_KEEP is not valid UTF-8"),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+
+    // `--json` gets one document.
+    let out = home.run(&["--cache", "--yes", "--json", "--keep", "../x"]);
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(doc["status"], "error", "{}", report(&out));
+    assert!(
+        doc["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("--keep: '../x' "),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+}
+
+#[test]
+fn test_the_flag_where_the_cache_is_not_cleaned_is_refused_and_the_variable_is_not_read() {
+    let home = home_with_cache("keep_without_cache");
+    let before = home.snapshot();
+    let out = home.run(&["--trash", "--dry-run", "--keep", "mozilla"]);
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    assert!(
+        stdout(&out).contains("--keep only works when the cache is cleaned"),
+        "{}",
+        report(&out)
+    );
+    // A run that leaves the cache alone has no use for the variable, even for
+    // one that could not be used.
+    let out = run_with_keep(&home, &["--trash", "--dry-run"], "../x");
+    succeeded(&out);
+    assert_eq!(before, home.snapshot());
+}
+
+#[test]
+fn test_keeping_the_cache_directory_itself_cleans_nothing() {
+    let home = home_with_cache("keep_everything");
+    let before = home.snapshot();
+
+    let out = run_with_keep(&home, &["--cache", "--yes"], "mozilla:~/.cache");
+    succeeded(&out);
+    assert_eq!(before, home.snapshot());
+    assert!(
+        stdout(&out).contains("Nothing cleaned: OXICLEAN_KEEP names the cache directory itself"),
+        "{}",
+        report(&out)
+    );
+
+    let out = home.run_ok(&["--cache", "--yes", "--keep", "~/.cache/"]);
+    assert_eq!(before, home.snapshot());
+    assert!(
+        stdout(&out).contains("Nothing cleaned: --keep names the cache directory itself"),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_a_list_only_ever_makes_a_run_remove_less() {
+    use std::collections::BTreeSet;
+    // The same home, cleaned with nothing kept and with each of these lists:
+    // what is left after the first is left after every other.
+    let lists: [(&[&str], &str); 9] = [
+        (&["mozilla"], ""),
+        (&[], "mozilla:chromium"),
+        (&["huggingface"], "thumbnails"),
+        (&["nowhere"], "chromium/Default/Cache"),
+        (&["~/.cache/thumbnails/large"], "/etc"),
+        (&["mozilla/", "./chromium"], ""),
+        (&["Documents"], "~/Documents"),
+        (&["mozilla", "chromium", "thumbnails", "huggingface"], ""),
+        (&[""], "::"),
+    ];
+    let remaining = |home: &Home| -> BTreeSet<String> { home.snapshot().into_iter().collect() };
+    let baseline = home_with_cache("keep_baseline");
+    baseline.run_ok(&["--cache", "--yes"]);
+    let baseline = remaining(&baseline);
+    // What is left is what a run spares without being told, and the document.
+    for rel in ["Documents/thesis.txt", ".cache/huggingface/hub/model.bin"] {
+        assert!(baseline.iter().any(|line| line.starts_with(rel)), "{rel}");
+    }
+
+    for (n, (flags, env)) in lists.iter().enumerate() {
+        let home = home_with_cache(&format!("keep_less_{n}"));
+        let before = remaining(&home);
+        let mut args = vec!["--cache", "--yes"];
+        for flag in *flags {
+            args.extend(["--keep", flag]);
+        }
+        let out = run_with_keep(&home, &args, env);
+        succeeded(&out);
+        let after = remaining(&home);
+        assert!(
+            after.is_superset(&baseline),
+            "{flags:?} {env:?}\n{}",
+            report(&out)
+        );
+        assert!(
+            after.is_subset(&before),
+            "{flags:?} {env:?}\n{}",
+            report(&out)
+        );
+    }
+}
+
+#[test]
+fn test_the_doctor_says_what_each_entry_of_the_keep_list_comes_to() {
+    let home = home_with_cache("doctor_keep");
+    let full = format!("{}/.cache/chromium/Default", home.dir.display());
+    let list = format!("mozilla:mozila:~/.cache/thumbnails/large:{full}:../x:/etc:huggingface:uv");
+    let before = home.snapshot();
+
+    let out = run_with_keep(&home, &["--doctor"], &list);
+    succeeded(&out);
+    assert_eq!(before, home.snapshot());
+    let said = stdout(&out);
+    assert_eq!(
+        doctor_row(&said, "Keep list"),
+        Some("set (OXICLEAN_KEEP)"),
+        "{}",
+        report(&out)
+    );
+    // One line for each entry under the row, an entry that cannot be used first.
+    let more = format!("  {:<15} ", "");
+    let lines: Vec<&str> = said
+        .lines()
+        .skip_while(|line| !line.starts_with("  Keep list"))
+        .skip(1)
+        .take_while(|line| line.starts_with(&more))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "../x: has .. in it: name the entry in the cache directory, or give its full path",
+            "mozilla: kept",
+            "mozila: no mozila in the cache directory",
+            "~/.cache/thumbnails/large: keeps all of thumbnails: --cache keeps or removes a whole entry",
+            "~/.cache/chromium/Default: keeps all of chromium: --cache keeps or removes a whole entry",
+            "/etc: not in the cache directory, which is all --cache cleans",
+            "huggingface: --cache never removes huggingface",
+            "uv: --cache leaves uv alone anyway, and --dev still cleans it",
+        ],
+        "{}",
+        report(&out)
+    );
+    // Safe to paste, whatever the list held.
+    assert!(
+        !said.contains(&home.dir.display().to_string()),
+        "{}",
+        report(&out)
+    );
+
+    // Not set, and a value that is not text.
+    let out = home.run_ok(&["--doctor"]);
+    assert_eq!(
+        doctor_row(&stdout(&out), "Keep list"),
+        Some("none set (OXICLEAN_KEEP)"),
+        "{}",
+        report(&out)
+    );
+    let mut command = home.oxiclean(&["--doctor"]);
+    command.env("OXICLEAN_KEEP", OsStr::from_bytes(b"\xff"));
+    let out = command.output().unwrap();
+    succeeded(&out);
+    assert!(
+        stdout(&out).contains("OXICLEAN_KEEP: not valid UTF-8, so it was not read"),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_the_doctor_json_has_the_keep_list() {
+    let home = home_with_cache("doctor_keep_json");
+    let out = run_with_keep(&home, &["--doctor", "--json"], "mozilla:mozila");
+    succeeded(&out);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(
+        doc["places"]["keep"],
+        serde_json::json!([
+            {"entry": "mozilla", "status": "kept", "detail": "kept"},
+            {
+                "entry": "mozila",
+                "status": "not_there",
+                "detail": "no mozila in the cache directory"
+            },
+        ]),
+        "{}",
+        report(&out)
+    );
+    let out = home.run_ok(&["--doctor", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["places"]["keep"], serde_json::json!([]));
 }
 
 // ── What a dry run of --cache names ──

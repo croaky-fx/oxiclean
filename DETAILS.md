@@ -17,6 +17,7 @@ unit test that fails loudly if a refactor breaks it.
 |---|---|
 | `~/.cache/huggingface`, `~/.cache/torch`, `~/.cache/whisper` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | `~/.cache/JetBrains`, `~/.cache/Google`, `~/.cache/vim` | Application data that sits in the cache directory but is not a cache. JetBrains IDEs keep their Local History there, the edit record that rolls a file back without a commit. Android Studio is built on the same platform and keeps its system directory under `Google`. Arch's Vim package points Vim's swap, undo and backup directories at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash. Kept silently, since neither `--cache` nor `--dev` removes them. |
+| Entries of `~/.cache` you name with `--keep` or `OXICLEAN_KEEP` | Yours to say: an application's data that you would rather not lose, or a cache that is slow to build up. The list only adds to the ones above and cannot replace them, so no setting can make `--cache` remove what it would have kept. `--cache` removes whole entries of the directory, so a path inside one keeps the entry it lies in, and a path outside the directory keeps nothing. An entry that cannot be understood (`..`, `~name`) stops the run before anything is removed, since passing it over would delete what it was written to keep. |
 | `~/.cargo/bin` | Your installed binaries (`cargo-watch`, `rustfmt`), not a cache. |
 | pnpm store | Hardlinked into every `node_modules` on the disk. Deleting the directory silently breaks every project you have, so `pnpm store prune` is used instead. |
 | `~/.cache/pypoetry/virtualenvs` | Your environments. Only the download `cache/` is cleaned. |
@@ -568,19 +569,24 @@ program a cleanup would start, first where a privileged command may come from an
 then on `$PATH`, and says when only the second finds it; asks the cache check what
 `--cache` would do with the cache directory; and lists which of the variables that
 move a tool's cache are set, what was taken out of root's `$PATH` and environment,
-and whether root is in a home that is not root's. It also says whether a package
-manager owns the running program, which decides what `--update` does. That is the
-one thing it starts: the ownership query of `pacman`, `dpkg` or `rpm` that
-`--update` makes. `sudo` and `doas` are looked for and never run.
+and whether root is in a home that is not root's. It reads `OXICLEAN_KEEP` as a run
+does and says for each entry what it comes to: kept, kept anyway (a model or state
+directory, which `--cache` never removes), left to `--dev`, not there, outside the
+cache directory, the whole cache directory (nothing would be cleaned), or not
+understood. A path inside an entry says that all of the entry is kept. It also says
+whether a package manager owns the running program, which decides what `--update`
+does. That is the one thing it starts: the ownership query of `pacman`, `dpkg` or
+`rpm` that `--update` makes. `sudo` and `doas` are looked for and never run.
 
 The output is meant to be pasted into a bug report. The home directory is written as
 `~` under the name `$HOME` gives it and under its real path, which is how the program
 is found when `$HOME` leads there through a link. A path that only starts like it
 (`/home/ann` against `/home/anna`) is left as it is, the variables that move a cache
-are listed by name and not by value, and text that comes from outside, such as a file
-name or a variable, has its control characters spelled out, colour sequences
-included. A test keeps the list of programs in step with what `clean.rs` starts, so a
-tool added to a cleanup is looked for here too.
+are listed by name and not by value (the entries of `OXICLEAN_KEEP` are the exception,
+shown as written), and text that comes from outside, such as a file name or a
+variable, has its control characters spelled out, colour sequences included. A test
+keeps the list of programs in step with what `clean.rs` starts, so a tool added to a
+cleanup is looked for here too.
 
 ---
 
@@ -618,6 +624,7 @@ oxiclean/
     ├── clean.rs    # System cleaning operations
     ├── dev.rs      # Dev-tool cache cleanup (npm, cargo, pip, ...)
     ├── doctor.rs   # --doctor: what oxiclean finds on this machine
+    ├── keep.rs     # --keep and OXICLEAN_KEEP: what --cache is asked to keep
     ├── mounts.rs   # What is mounted where (/proc/self/mountinfo)
     ├── roots.rs    # Which directories may be emptied
     ├── update.rs   # Self-update (--update): GitHub check, signature, swap
@@ -702,6 +709,9 @@ regression guards:
   of the tree is removed
 - `--doctor` changes nothing and asks for no password, writes the home directory as
   `~`, and names the variables that move a cache without their values
+- `--keep` and `OXICLEAN_KEEP` only add to what `--cache` spares, so a run with a list
+  leaves at least what a run without one leaves, whatever the list says; an entry that
+  cannot be understood stops the run before anything is removed
 
 The package-cache path for every family has been checked by **running the tool in
 a container for that distro**, not read off documentation — that is how the Void,

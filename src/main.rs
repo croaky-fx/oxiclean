@@ -4,6 +4,7 @@ mod dev;
 mod doctor;
 #[cfg(test)]
 mod fixture;
+mod keep;
 mod mounts;
 mod roots;
 #[cfg(test)]
@@ -137,6 +138,13 @@ struct Cli {
     #[arg(long, value_name = "OPS", value_delimiter = ',')]
     skip: Vec<String>,
 
+    /// Keep entries of the cache directory when cleaning it (--cache, --all):
+    /// names or paths, separated by ':'. A path keeps the whole entry of the
+    /// cache directory that it lies in. Added to what is kept anyway and to the
+    /// list in the environment variable OXICLEAN_KEEP.
+    #[arg(long, value_name = "NAMES")]
+    keep: Vec<String>,
+
     /// Enable aggressive/deep cleaning mode
     #[arg(short = 'd', long)]
     deep: bool,
@@ -186,8 +194,9 @@ struct Cli {
     ///
     /// Changes nothing and asks for no password. Paths below your home directory
     /// are shown as ~, and the variables that move a cache are listed by name, not
-    /// by value. Works with --json.
-    #[arg(long, conflicts_with_all = ["cache", "packages", "orphans", "aur", "flatpak", "snap", "journal", "trash", "coredumps", "dev", "trim", "all", "skip", "deep", "yes", "dry_run", "quiet", "verbose", "generate_completion", "update"])]
+    /// by value. The entries of OXICLEAN_KEEP are shown as written, with what each
+    /// one comes to. Works with --json.
+    #[arg(long, conflicts_with_all = ["cache", "packages", "orphans", "aur", "flatpak", "snap", "journal", "trash", "coredumps", "dev", "trim", "all", "skip", "keep", "deep", "yes", "dry_run", "quiet", "verbose", "generate_completion", "update"])]
     doctor: bool,
 }
 
@@ -306,6 +315,43 @@ impl Ops {
     }
 }
 
+/// Say why the run cannot start, in the form the run asked for, and end it.
+fn refuse_to_start(json: bool, msg: &str) -> ! {
+    if json {
+        outln!("{}", json_error(msg));
+    } else {
+        utils::error(msg);
+    }
+    std::process::exit(2);
+}
+
+/// What `--cache` keeps, from `--keep` and `OXICLEAN_KEEP`. Only a run that
+/// cleans the cache looks at it: `--keep` anywhere else is a mistake, and the
+/// variable is not that run's business. `env` reads a variable.
+fn keep_list(
+    cli: &Cli,
+    ops: &Ops,
+    env: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> Result<keep::List, String> {
+    if !ops.cache {
+        if cli.keep.is_empty() {
+            return Ok(keep::List::default());
+        }
+        // `--all` and no cache: the cache was skipped.
+        return Err(if cli.all {
+            "--keep has nothing to keep: --skip cache leaves the cache alone"
+        } else {
+            "--keep only works when the cache is cleaned (--cache, or --all)"
+        }
+        .to_string());
+    }
+    let list = keep::List::parse(&cli.keep, env(keep::ENV)?.as_deref());
+    match list.problem() {
+        Some(why) => Err(why),
+        None => Ok(list),
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -366,14 +412,11 @@ fn main() {
 
     let ops = match Ops::resolve(&cli) {
         Ok(o) => o,
-        Err(msg) => {
-            if cli.json {
-                outln!("{}", json_error(&msg));
-            } else {
-                utils::error(&msg);
-            }
-            std::process::exit(2);
-        }
+        Err(msg) => refuse_to_start(cli.json, &msg),
+    };
+    let keep = match keep_list(&cli, &ops, &utils::env_text) {
+        Ok(list) => list,
+        Err(msg) => refuse_to_start(cli.json, &msg),
     };
 
     // --json implies non-interactive: prompts must never block on stdin, so
@@ -523,7 +566,7 @@ fn main() {
         // held back either way — it stores state (aura's snapshots) that a
         // wholesale wipe would destroy.
         run.home_step("cache", "User Cache", foreign, || {
-            clean::user_cache(cli.dry_run, cli.yes, &sys.aur_helpers, ops.aur)
+            clean::user_cache(cli.dry_run, cli.yes, &sys.aur_helpers, ops.aur, &keep)
         });
     }
 

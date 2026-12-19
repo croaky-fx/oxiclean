@@ -432,3 +432,127 @@ fn test_a_run_fails_exactly_when_something_was_reported() {
     assert_eq!(exit_status(1), 1);
     assert_eq!(exit_status(250), 1);
 }
+
+// ── What --cache keeps: --keep and OXICLEAN_KEEP ──
+
+/// The list a run would have, with `OXICLEAN_KEEP` set to `env` (not set when it
+/// is `None`).
+fn kept(args: &[&str], env: Option<&str>) -> Result<keep::List, String> {
+    let cli = parse(args);
+    let ops = Ops::resolve(&cli).expect("these options go together");
+    keep_list(&cli, &ops, &|name| {
+        assert_eq!(name, keep::ENV);
+        Ok(env.map(str::to_string))
+    })
+}
+
+fn written(list: &keep::List) -> Vec<(&str, keep::Origin)> {
+    list.entries()
+        .iter()
+        .map(|entry| (entry.given.as_str(), entry.origin))
+        .collect()
+}
+
+#[test]
+fn test_keep_takes_one_value_for_each_use_of_the_flag() {
+    let cli = parse(&["oxiclean", "--cache", "--keep", "a", "--keep=b:c"]);
+    assert_eq!(cli.keep, ["a", "b:c"]);
+    assert!(parse(&["oxiclean", "--cache"]).keep.is_empty());
+}
+
+#[test]
+fn test_the_flag_and_the_variable_are_both_kept() {
+    let list = kept(
+        &["oxiclean", "--cache", "--keep", "a:b", "--keep", "c"],
+        Some("d"),
+    )
+    .unwrap();
+    assert_eq!(
+        written(&list),
+        [
+            ("a", keep::Origin::Flag),
+            ("b", keep::Origin::Flag),
+            ("c", keep::Origin::Flag),
+            ("d", keep::Origin::Env),
+        ]
+    );
+    // Either one alone is a list too.
+    assert_eq!(
+        written(&kept(&["oxiclean", "--cache"], Some("d")).unwrap()),
+        [("d", keep::Origin::Env)]
+    );
+    assert_eq!(
+        written(&kept(&["oxiclean", "--cache", "--keep", "a"], None).unwrap()),
+        [("a", keep::Origin::Flag)]
+    );
+}
+
+#[test]
+fn test_everything_that_cleans_the_cache_takes_the_list() {
+    for args in [
+        &["oxiclean", "--cache", "--keep", "a"][..],
+        &["oxiclean", "--all", "--keep", "a"][..],
+        &["oxiclean", "--all", "--skip", "journal", "--keep", "a"][..],
+        &["oxiclean", "--cache", "--dev", "--keep", "a"][..],
+    ] {
+        assert_eq!(written(&kept(args, None).unwrap()).len(), 1, "{args:?}");
+    }
+}
+
+#[test]
+fn test_the_flag_where_the_cache_is_not_cleaned_is_a_mistake() {
+    for args in [
+        &["oxiclean", "--keep", "a"][..],
+        &["oxiclean", "--packages", "--keep", "a"][..],
+        &["oxiclean", "--dev", "--keep", "a"][..],
+    ] {
+        let why = kept(args, None).unwrap_err();
+        assert!(why.starts_with("--keep only works when the cache"), "{why}");
+    }
+    // `--all` does clean the cache, unless it is skipped, and then it says so.
+    let why = kept(
+        &["oxiclean", "--all", "--skip", "cache", "--keep", "a"],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        why,
+        "--keep has nothing to keep: --skip cache leaves the cache alone"
+    );
+}
+
+#[test]
+fn test_the_variable_is_nothing_to_a_run_that_does_not_clean_the_cache() {
+    // Not even one that cannot be read, or that has an entry that cannot be used.
+    for args in [&["oxiclean", "--packages"][..], &["oxiclean", "--dev"][..]] {
+        let cli = parse(args);
+        let ops = Ops::resolve(&cli).unwrap();
+        let list = keep_list(&cli, &ops, &|_| {
+            Err("OXICLEAN_KEEP is not valid UTF-8".into())
+        });
+        assert_eq!(list, Ok(keep::List::default()), "{args:?}");
+        let list = keep_list(&cli, &ops, &|_| Ok(Some("../x".into())));
+        assert_eq!(list, Ok(keep::List::default()), "{args:?}");
+    }
+}
+
+#[test]
+fn test_an_entry_that_cannot_be_used_stops_a_run_that_cleans_the_cache() {
+    let why = kept(&["oxiclean", "--cache", "--keep", "a:../x"], None).unwrap_err();
+    assert_eq!(
+        why,
+        "--keep: '../x' has .. in it: name the entry in the cache directory, or give its full path"
+    );
+    let why = kept(&["oxiclean", "--all"], Some("a:~bob/x")).unwrap_err();
+    assert!(why.starts_with("OXICLEAN_KEEP: '~bob/x' "), "{why}");
+}
+
+#[test]
+fn test_a_variable_that_cannot_be_read_stops_a_run_that_cleans_the_cache() {
+    let cli = parse(&["oxiclean", "--cache"]);
+    let ops = Ops::resolve(&cli).unwrap();
+    let why = keep_list(&cli, &ops, &|_| {
+        Err("OXICLEAN_KEEP is not valid UTF-8".into())
+    });
+    assert_eq!(why, Err("OXICLEAN_KEEP is not valid UTF-8".to_string()));
+}

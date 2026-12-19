@@ -2075,6 +2075,21 @@ fn usable_home(home: Option<String>) -> Option<String> {
     home.filter(|h| Path::new(h).is_absolute())
 }
 
+/// The value of an environment variable that holds text: `None` when it is not
+/// set. A value that is not valid UTF-8 is an error and not "not set", since a
+/// setting that cannot be read must not be taken for one that is not there.
+pub fn env_text(name: &str) -> Result<Option<String>, String> {
+    text_of(name, env::var(name))
+}
+
+fn text_of(name: &str, value: Result<String, env::VarError>) -> Result<Option<String>, String> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid UTF-8")),
+    }
+}
+
 /// `$HOME`, when root is running and that directory is not root's to clean.
 ///
 /// `sudo -E`, a sudoers file that keeps `HOME`, and older releases of some

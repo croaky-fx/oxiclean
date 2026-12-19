@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **`--keep` and `OXICLEAN_KEEP` name what `--cache` leaves in `~/.cache`.** Entries
+  are names in the cache directory or paths, separated by `:`, and the flag and the
+  variable add up. `--cache` removes the entries of the cache whole, so a path inside
+  one keeps all of it, and `--doctor` says so. A run that kept something says what,
+  and the list only ever adds to what `--cache` spares anyway. An entry that cannot be
+  understood (`..` in it, `~name`) stops the run before anything is removed.
+  `--doctor` lists each entry of `OXICLEAN_KEEP` and what it comes to, and `--json`
+  gives the same under `places.keep`.
+
 ### Changed
 - **`--dev` leaves five more caches to `--deep`.** A plain `--dev` treated them as safe,
   but afterwards a project fails to build, or builds slowly, until it has downloaded,

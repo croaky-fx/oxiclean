@@ -74,7 +74,8 @@ $ oxiclean -A -y
   (HuggingFace, torch, whisper; multi-GB, and nobody clears a 40 GB model as routine
   cleanup) and application data (a JetBrains IDE's Local History, Vim's swap files) are
   kept silently, and dev-tool caches that `--dev` owns are left for `--dev` to handle
-  (with a one-line hint so you know they were skipped).
+  (with a one-line hint so you know they were skipped). Name more of your own with
+  `--keep` or `OXICLEAN_KEEP` ([below](#keeping-something-in-the-cache)).
 - Package manager cache (pacman, apt, dnf, zypper, xbps, apk, portage...)
 - Orphaned packages — things nothing depends on anymore
 - AUR helper cache (paru, yay, trizen, etc.) — *every* helper you have installed,
@@ -260,6 +261,37 @@ orphaned packages (Arch, openSUSE) and cleaning a cache moved with
 So `oxiclean --all --yes && next-step` can be trusted, and so can a cron or CI
 wrapper. A warning (⚠) is not a failure.
 
+### Keeping something in the cache
+
+`--cache` empties `~/.cache` one entry at a time and spares the ones named above. To
+spare more, name them with `--keep`, or in the variable `OXICLEAN_KEEP` when they
+should stay out of every run. Entries are separated by `:`, as in `PATH`:
+
+```bash
+oxiclean --cache --keep mozilla             # one entry of ~/.cache
+oxiclean --all --keep mozilla:chromium      # several; --all cleans the cache as well
+export OXICLEAN_KEEP=mozilla:chromium       # for every run (~/.bashrc, ~/.zshenv)
+```
+
+An entry is a name in the cache directory, or a path to it (`~/.cache/mozilla` is the
+same entry). The flag and the variable add up, and both only add: nothing in them can
+make `--cache` remove what it would have kept anyway. A run that kept something says
+so (`Kept because of --keep: mozilla`). It says nothing for a name that isn't in the
+cache, so a typo looks like a run with nothing to keep. `oxiclean --doctor` lists each
+entry of `OXICLEAN_KEEP` and what it comes to.
+
+- **It works on whole entries.** `--cache` removes the entries of `~/.cache` whole, so
+  a path inside one keeps all of it: `~/.cache/mozilla/firefox` keeps everything in
+  `mozilla`. `--doctor` says so for such an entry. There are no patterns.
+- **An entry that can't be understood stops the run**, with status 2 and before
+  anything is removed: one with `..` in it, `~name`, or a bare `.`. Passing it over
+  would remove what it was written to keep.
+- `--keep` is an error in a run that doesn't clean the cache, and the variable is not
+  looked at there. `OXICLEAN_KEEP=~/.cache`, the directory itself, means nothing is
+  cleaned.
+- Run oxiclean as yourself (see [Good to know](#good-to-know)). `sudo` usually starts
+  it with an environment of its own, without your `OXICLEAN_KEEP`.
+
 ### Cleaning dev tool caches
 
 If you're a developer your `~/.cargo`, `~/.npm`, `~/.cache/pip` and friends can
@@ -320,10 +352,12 @@ oxiclean --doctor --json
 
 It lists the distribution and package manager oxiclean detected, whether it runs as
 root or through `sudo` or `doas`, which of the programs a cleanup starts it can
-find and where, whether `--cache` would use your cache directory or refuse it, and
-which environment variables that move a cache are set. Nothing is changed and no
-password is asked for. Paths below your home directory are shown as `~` and the
-variables are listed by name, so the output can go into a bug report.
+find and where, whether `--cache` would use your cache directory or refuse it, which
+environment variables that move a cache are set, and what each entry of
+`OXICLEAN_KEEP` comes to. Nothing is changed and no password is asked for. Paths below
+your home directory are shown as `~` and the variables are listed by name, so the
+output can go into a bug report. The entries of `OXICLEAN_KEEP` are shown as you wrote
+them, since a mistyped name is what that list is there to catch.
 
 ### All flags
 
@@ -342,6 +376,7 @@ Options:
   -T, --trim                         TRIM SSD/NVMe filesystems (not in --all)
   -A, --all                          Run all cleanup operations (not --dev/--trim)
       --skip <OPS>                   Skip operations when using --all (comma-separated)
+      --keep <NAMES>                 Keep entries of ~/.cache when cleaning it (names or paths, separated by ':')
   -d, --deep                         Enable aggressive/deep cleaning mode
   -y, --yes                          Skip all confirmation prompts
   -n, --dry-run                      Preview actions without making changes

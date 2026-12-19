@@ -3589,3 +3589,22 @@ fn test_find_with_these_arguments_stays_out_of_another_file_system() {
         let _ = fs::remove_dir_all(tree);
     }
 }
+
+// ── Variables that hold text ──
+
+#[test]
+fn test_a_variable_that_is_not_text_is_an_error_and_not_one_that_is_not_set() {
+    use std::os::unix::ffi::OsStringExt;
+    assert_eq!(
+        text_of("X", Ok("a:b".to_string())),
+        Ok(Some("a:b".to_string()))
+    );
+    // Set to nothing is set.
+    assert_eq!(text_of("X", Ok(String::new())), Ok(Some(String::new())));
+    assert_eq!(text_of("X", Err(env::VarError::NotPresent)), Ok(None));
+    let bytes = std::ffi::OsString::from_vec(vec![b'a', 0xff]);
+    assert_eq!(
+        text_of("X", Err(env::VarError::NotUnicode(bytes))),
+        Err("X is not valid UTF-8".to_string())
+    );
+}

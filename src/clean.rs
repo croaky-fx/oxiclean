@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::detect::{AurHelper, Distro, Privilege};
+use crate::keep;
 use crate::mounts::Mounts;
 use crate::roots;
 use crate::utils;
@@ -590,6 +591,16 @@ fn all_protected_dirs() -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether `--cache` spares the top-level entry `name` without being told to.
+pub(crate) fn is_spared_anyway(name: &str) -> bool {
+    all_protected_dirs().contains(&name)
+}
+
+/// Whether that is because `--dev` is the one that cleans it.
+pub(crate) fn is_left_to_dev(name: &str) -> bool {
+    PROTECTED_DEV_DIRS.contains(&name)
+}
+
 /// Where the user's cache lives, and whether it may be emptied.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CacheBase {
@@ -734,6 +745,13 @@ fn protected_names(
     names
 }
 
+/// The names `--cache` spares: the ones it spares anyway, and what the person
+/// asked to keep (see [`keep`]). The second only ever adds to the first.
+fn with_kept(mut spared: Vec<String>, added: &[(String, keep::Origin)]) -> Vec<String> {
+    spared.extend(added.iter().map(|(name, _)| name.clone()));
+    spared
+}
+
 /// The top-level entry of `cache_base` that `place`, a path the environment
 /// names, lies in. Nothing is named for the cache base itself, for a path
 /// outside it, or for one that is not absolute.
@@ -835,7 +853,13 @@ fn relocated_cache_allowed(cache: &Path, yes: bool) -> bool {
     }
 }
 
-pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: bool) -> u64 {
+pub fn user_cache(
+    dry_run: bool,
+    yes: bool,
+    helpers: &[AurHelper],
+    aur_running: bool,
+    keep: &keep::List,
+) -> u64 {
     utils::section("User Cache");
 
     if let Some(value) = ignored_xdg(std::env::var_os("XDG_CACHE_HOME").as_deref()) {
@@ -902,7 +926,28 @@ pub fn user_cache(dry_run: bool, yes: bool, helpers: &[AurHelper], aur_running: 
     // commands. A blanket wipe here would silently destroy a 40 GB model
     // download, or the unsaved edits of a session that crashed.
     let protected = protected_cache_names(&cache, helpers, aur_running);
+
+    // What the person asked to keep (`--keep`, `OXICLEAN_KEEP`) goes on top of
+    // that, and only on top: nothing here makes `--cache` remove what it would
+    // have spared. A path is read against the cache as it is named and as it
+    // really is, since a person may write either.
+    let home = utils::home_dir();
+    let mut bases = vec![cache.as_path()];
+    if real_cache != cache.as_path() {
+        bases.push(real_cache);
+    }
+    let asked = keep.held(&bases, home.as_deref().map(Path::new));
+    if let Some(origin) = keep::names_the_cache(&asked) {
+        utils::skip(&format!(
+            "Nothing cleaned: {} names the cache directory itself",
+            origin.says()
+        ));
+        return 0;
+    }
+    let added = keep::names_to_add(&asked, &protected);
+    let protected = with_kept(protected, &added);
     let (to_clean, skipped) = partition_cache_entries(real_cache, &protected);
+    keep::say_kept(&added, &skipped);
 
     // Only announce the skip when a dev-tool cache was actually spared, and
     // point the user at the flag that *can* clean it. Model caches (HuggingFace,

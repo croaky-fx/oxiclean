@@ -41,6 +41,7 @@ fn arch() -> Facts {
             detail: "~/.cache".into(),
         },
         moved_caches: vec!["UV_CACHE_DIR".into()],
+        keep: Vec::new(),
         path_left_out: Vec::new(),
         env_removed: Vec::new(),
     }
@@ -433,6 +434,206 @@ fn test_the_json_is_one_line_of_valid_json_with_the_same_facts() {
         (Some(1), Some("ok"))
     );
     assert_eq!(j["errors"], serde_json::json!([]));
+}
+
+// ── The keep list ──
+
+/// What `OXICLEAN_KEEP=value` comes to for a cache directory that holds exactly
+/// these entries, below a home directory that `~` stands for.
+fn keep_rows_of(value: &str, entries: &[&str]) -> Vec<KeepRow> {
+    let home = crate::testdir::TestDir::new("doctor_keep");
+    let cache = home.join(".cache");
+    for name in entries {
+        std::fs::create_dir_all(cache.join(name)).unwrap();
+    }
+    let at = home.display().to_string();
+    keep_for(
+        Ok(Some(value.to_string())),
+        &CacheBase::Standard(cache),
+        Some(&home),
+        &|text| tilde(text, Some(&at)),
+        &|path| std::fs::symlink_metadata(path).is_ok(),
+    )
+}
+
+fn said_about(rows: &[KeepRow]) -> Vec<(&str, &str)> {
+    rows.iter()
+        .map(|row| (row.entry.as_str(), row.status))
+        .collect()
+}
+
+#[test]
+fn test_each_entry_of_the_keep_list_says_what_it_comes_to() {
+    let rows = keep_rows_of(
+        "mozilla:thumbnails:JetBrains:uv:~/.cache/mozilla/firefox:/etc:~/.cache:~/Documents",
+        &["mozilla", "JetBrains", "uv"],
+    );
+    assert_eq!(
+        said_about(&rows),
+        [
+            ("mozilla", "kept"),
+            ("thumbnails", "not_there"),
+            ("JetBrains", "kept_anyway"),
+            ("uv", "left_to_dev"),
+            ("~/.cache/mozilla/firefox", "kept"),
+            ("/etc", "outside_cache"),
+            ("~/.cache", "whole_cache"),
+            ("~/Documents", "outside_cache"),
+        ]
+    );
+}
+
+#[test]
+fn test_a_place_inside_an_entry_says_that_all_of_the_entry_is_kept() {
+    let rows = keep_rows_of(
+        "mozilla/firefox:~/.cache/mozilla/extensions/x:mozilla:JetBrains/Idea:uv/wheels:thumbnails/large",
+        &["mozilla", "JetBrains", "uv"],
+    );
+    let details: Vec<&str> = rows.iter().map(|row| row.detail.as_str()).collect();
+    let whole = "keeps all of mozilla: --cache keeps or removes a whole entry";
+    assert_eq!(
+        details,
+        [
+            whole,
+            whole,
+            "kept",
+            "--cache never removes JetBrains",
+            "--cache leaves uv alone anyway, and --dev still cleans it",
+            "no thumbnails in the cache directory",
+        ]
+    );
+}
+
+#[test]
+fn test_an_entry_that_cannot_be_understood_is_listed_first_with_the_reason() {
+    let rows = keep_rows_of("mozilla:../x:~bob/y:.", &["mozilla"]);
+    assert_eq!(
+        said_about(&rows),
+        [
+            ("../x", "not_understood"),
+            ("~bob/y", "not_understood"),
+            (".", "not_understood"),
+            ("mozilla", "kept"),
+        ]
+    );
+    assert!(rows[0].detail.contains("..") && rows[1].detail.contains('~'));
+    assert!(rows[2].detail.contains("no entry"), "{}", rows[2].detail);
+}
+
+#[test]
+fn test_a_cache_directory_that_was_moved_is_checked_like_any_other() {
+    let home = crate::testdir::TestDir::new("doctor_keep_moved");
+    std::fs::create_dir_all(home.join("elsewhere/mozilla")).unwrap();
+    let list = keep::List::parse(&[], Some("mozilla:chromium"));
+    let rows = keep_rows(
+        &list,
+        &CacheBase::Relocated(home.join("elsewhere")),
+        Some(&home),
+        &|text| text.to_string(),
+        &|path| std::fs::symlink_metadata(path).is_ok(),
+    );
+    assert_eq!(
+        said_about(&rows),
+        [("mozilla", "kept"), ("chromium", "not_there")]
+    );
+}
+
+#[test]
+fn test_without_a_usable_cache_directory_nothing_is_checked() {
+    let list = keep::List::parse(&[], Some("mozilla:../x"));
+    for base in [
+        CacheBase::Unknown,
+        CacheBase::Absent(PathBuf::from("/nowhere")),
+        CacheBase::Refused("the home directory".into()),
+    ] {
+        let rows = keep_rows(&list, &base, None, &|text| text.to_string(), &|_| true);
+        assert_eq!(
+            said_about(&rows),
+            [("../x", "not_understood"), ("mozilla", "not_checked")]
+        );
+    }
+}
+
+#[test]
+fn test_a_value_that_is_not_text_is_reported_and_an_empty_one_is_nothing() {
+    let nowhere = CacheBase::Unknown;
+    let rows = keep_for(
+        Err("OXICLEAN_KEEP is not valid UTF-8".into()),
+        &nowhere,
+        None,
+        &|text| text.to_string(),
+        &|_| true,
+    );
+    assert_eq!(said_about(&rows), [("OXICLEAN_KEEP", "not_understood")]);
+    for value in [None, Some(""), Some("::")] {
+        let rows = keep_for(
+            Ok(value.map(str::to_string)),
+            &nowhere,
+            None,
+            &|text| text.to_string(),
+            &|_| true,
+        );
+        assert!(rows.is_empty(), "{value:?}");
+    }
+}
+
+#[test]
+fn test_the_keep_list_is_in_the_text_and_in_the_json() {
+    let said = text(&arch());
+    assert!(
+        has(&said, "Keep list", "none set (OXICLEAN_KEEP)"),
+        "{said}"
+    );
+    assert_eq!(parsed(&arch())["places"]["keep"], serde_json::json!([]));
+
+    let mut f = arch();
+    f.keep = vec![
+        KeepRow {
+            entry: "mozilla".into(),
+            status: "kept",
+            detail: "kept".into(),
+        },
+        KeepRow {
+            entry: "~/.cache/thumbnails/\"large\"".into(),
+            status: "not_there",
+            detail: "no thumbnails in the cache directory".into(),
+        },
+    ];
+    let said = text(&f);
+    assert!(has(&said, "Keep list", "set (OXICLEAN_KEEP)"), "{said}");
+    assert!(has(&said, "", "mozilla: kept"), "{said}");
+    assert!(
+        has(
+            &said,
+            "",
+            "~/.cache/thumbnails/\"large\": no thumbnails in the cache directory"
+        ),
+        "{said}"
+    );
+    assert_eq!(
+        parsed(&f)["places"]["keep"],
+        serde_json::json!([
+            {"entry": "mozilla", "status": "kept", "detail": "kept"},
+            {
+                "entry": "~/.cache/thumbnails/\"large\"",
+                "status": "not_there",
+                "detail": "no thumbnails in the cache directory"
+            }
+        ])
+    );
+}
+
+#[test]
+fn test_an_entry_cannot_move_the_cursor_of_the_report() {
+    let mut f = arch();
+    f.keep = vec![KeepRow {
+        entry: "a\u{1b}[2Jb".into(),
+        status: "not_there",
+        detail: "no a\u{1b}[2Jb in the cache directory".into(),
+    }];
+    let said = text(&f);
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.contains("a\\u{1b}[2Jb"), "{said}");
 }
 
 // ── Which tools ──
