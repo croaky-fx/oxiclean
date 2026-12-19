@@ -89,13 +89,18 @@ $ oxiclean -A -y
 - Nix garbage collection — works on any distro that has `/nix/store`, not just NixOS
 
 **Dev tool caches** (opt-in with `--dev`, not part of `--all`):
-- Node ecosystem: npm, yarn (classic + berry), pnpm, bun, deno
+- Node ecosystem: npm, yarn (classic + berry), pnpm, bun, deno (what it downloads and
+  builds; the data your scripts store stays)
 - Python: pip, uv, pipenv, poetry (cache only — your virtualenvs stay), conda (`conda clean`, never your envs)
 - Rust: cargo registry + git checkouts (your installed binaries in `~/.cargo/bin` are never touched)
-- Go modules (needs `--deep` since it re-downloads)
+- Go modules
 - Ruby gems (old versions), PHP composer, Gradle caches, Maven (what it downloaded;
   artifacts you installed yourself with `mvn install` are kept)
 - C/C++: ccache, and .NET: NuGet global packages
+
+These need `--deep`, because the next build has to download, compile or install again
+what they hold: yarn berry's global cache, Go modules, Gradle, Maven, NuGet, ccache,
+old gem versions, and cargo's registry cache and git db.
 
 It handles **50+ distributions** across 10 package manager families. If you're on something obscure it doesn't know, it'll still clean the universal stuff (cache, trash, journal, Flatpak, Snap) without complaining.
 
@@ -276,13 +281,13 @@ It looks like this:
       • pnpm                     5.74 KB   ✓ store prune
       • pip                      9.83 MB   ✓ safe
       • uv                     305.98 MB   ✓ safe
-      • nuget                   33.40 MB   ✓ safe
+      • nuget                   33.40 MB   ⚠ re-download on next restore
       • cargo registry/src     147.99 MB   ✓ re-extract only
       • cargo registry/cache    43.84 MB   ⚠ re-download on next build
       • go modules             230.37 MB   ⚠ re-download on next build
-      ─ Total: 1.28 GB   |   Will clean now: 1.02 GB
+      ─ Total: 1.28 GB   |   Will clean now: 1006.37 MB
       ℹ Pass --deep to also clean caches that trigger re-downloads
-    ✔ Freed 1.02 GB
+    ✔ Freed 1006.37 MB
 ```
 
 A few things it explicitly *won't* do — the ones that bite people:
@@ -291,6 +296,8 @@ A few things it explicitly *won't* do — the ones that bite people:
   breaks every project — it runs `pnpm store prune` instead
 - poetry's `virtualenvs/`, gradle's `wrapper/`, npm globals and aura's restore
   points are all preserved
+- Deno's `location_data` (the localStorage and KV data of the scripts you ran) stays:
+  `deno clean` would remove it, so only `deps`, `gen` and `npm` are emptied
 - Maven artifacts that were installed on this machine (`mvn install`) can't be
   downloaded again, so `--deep` removes only what Maven fetched from a repository
 - a cache whose own tool isn't installed is left alone, with one line saying so

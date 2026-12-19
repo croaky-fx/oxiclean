@@ -488,27 +488,32 @@ fn test_a_dev_run_removes_what_is_safe_and_keeps_the_rest() {
     let safe = [
         ".npm/_cacache/content-v2/sha512/ab/cd",
         ".cache/yarn/v6/npm-left-pad",
-        ".yarn/berry/cache/left-pad.zip",
         ".bun/install/cache/left-pad",
         ".cache/pipenv/http/a",
         ".cache/pypoetry/cache/artifacts/a",
         ".cache/pip/http/a",
         ".cache/uv/archive-v0/a",
         ".cache/deno/deps/a",
+        ".cache/deno/gen/a",
+        ".cache/deno/npm/a",
         ".cargo/registry/src/index.crates.io-1/foo-1.0/lib.rs",
         ".cargo/git/checkouts/repo-1/abc1234/lib.rs",
-        ".gradle/caches/modules-2/files-2.1/a.jar",
     ];
-    // Caches that have to be downloaded again: only with --deep.
+    // Caches that have to be downloaded again, or that builds read from: only
+    // with --deep.
     let redownload = [
         ".cargo/registry/cache/index.crates.io-1/foo-1.0.crate",
         ".cargo/git/db/repo-1/HEAD",
+        ".yarn/berry/cache/left-pad.zip",
+        ".gradle/caches/modules-2/files-2.1/a.jar",
     ];
     // What is not a cache at all, with or without --deep.
     let never = [
         ".cargo/bin/cargo-watch",
         ".cache/pypoetry/virtualenvs/env-py3.12/bin/python",
         ".gradle/wrapper/dists/gradle-8.5-bin/abc/bin/gradle",
+        ".cache/deno/location_data/aGFzaA/kv.sqlite3",
+        ".cache/deno/location_data/aGFzaA/local_storage",
     ];
     for rel in safe.iter().chain(redownload.iter()).chain(never.iter()) {
         home.put(rel);

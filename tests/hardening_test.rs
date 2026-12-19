@@ -238,7 +238,8 @@ fn test_dotnet_runs_without_banner_or_first_run_side_effects() {
     let cert = sb.root.join("https-dev-cert");
     fake_first_run_dotnet(&sb, &nuget, &cert, false);
 
-    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+    // NuGet's packages are only cleaned with --deep.
+    let out = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
 
     assert!(out.status.success(), "{}", report(&out));
     let stdout = text(&out.stdout);
@@ -275,7 +276,7 @@ fn test_banner_is_hidden_even_if_the_sdk_ignores_the_switch() {
     fill_cache(&nuget);
     fake_first_run_dotnet(&sb, &nuget, &sb.root.join("https-dev-cert"), true);
 
-    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+    let out = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
 
     assert!(out.status.success(), "{}", report(&out));
     assert!(
@@ -296,7 +297,7 @@ fn test_dotnet_defaults_never_override_the_users_own_settings() {
 
     // The user wants telemetry on; the other switches are still ours to set.
     let out = sb
-        .oxiclean(&["--dev", "--yes"])
+        .oxiclean(&["--dev", "--yes", "--deep"])
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "0")
         .output()
         .unwrap();
@@ -1130,7 +1131,7 @@ fn test_an_empty_or_relative_home_is_not_the_working_directory() {
 
 #[test]
 fn test_uv_and_deno_dirs_naming_home_are_not_wiped_when_the_tool_is_missing() {
-    // With no `uv` or `deno` on PATH the cleaner falls back to emptying the
+    // With no `uv` on PATH, and always for `deno`, the cleaner empties the
     // directory itself, which is exactly where a wrong value did the damage.
     for var in ["UV_CACHE_DIR", "DENO_DIR"] {
         let sb = Sandbox::new("dev_dir_home");
@@ -1184,6 +1185,73 @@ fn test_tools_are_never_asked_to_clean_a_directory_that_is_not_a_cache() {
         );
         sb.cleanup();
     }
+}
+
+#[test]
+fn test_deno_is_not_asked_to_clean_and_keeps_what_scripts_store() {
+    // `deno clean` empties the whole of DENO_DIR, and `location_data` with it:
+    // the localStorage and the KV database of the scripts that were run.
+    let sb = Sandbox::new("deno_stored");
+    let deno = sb.home.join(".cache/deno");
+    fill_cache(&deno.join("deps"));
+    fill_cache(&deno.join("npm"));
+    let stored = deno.join("location_data/aGFzaA");
+    fixture::make_dirs(&stored);
+    fs::write(stored.join("kv.sqlite3"), vec![3u8; 8192]).unwrap();
+    fs::write(stored.join("local_storage"), vec![3u8; 8192]).unwrap();
+    fake_logger(&sb, "deno");
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(sb.calls(), "", "deno was started:\n{}", report(&out));
+    assert_eq!(entries(&deno.join("deps")), 0, "{}", report(&out));
+    assert_eq!(entries(&deno.join("npm")), 0, "{}", report(&out));
+    assert!(stored.join("kv.sqlite3").is_file(), "{}", report(&out));
+    assert!(stored.join("local_storage").is_file(), "{}", report(&out));
+    sb.cleanup();
+}
+
+#[test]
+fn test_what_builds_read_from_or_took_work_to_make_waits_for_deep() {
+    let sb = Sandbox::new("deep_tier");
+    let ccache = sb.home.join(".cache/ccache");
+    let nuget = sb.home.join(".nuget/packages");
+    fill_cache(&ccache);
+    fill_cache(&nuget);
+    for tool in ["ccache", "dotnet", "gem"] {
+        fake_logger(&sb, tool);
+    }
+
+    let plain = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+    assert!(plain.status.success(), "{}", report(&plain));
+    assert_eq!(
+        sb.calls(),
+        "",
+        "a plain --dev ran a tool:\n{}",
+        report(&plain)
+    );
+    assert!(
+        text(&plain.stdout).contains("Pass --deep"),
+        "{}",
+        report(&plain)
+    );
+
+    let deep = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
+    assert!(deep.status.success(), "{}", report(&deep));
+    let calls = sb.calls();
+    for call in [
+        "ccache -C",
+        "dotnet nuget locals all --clear",
+        "gem cleanup",
+    ] {
+        assert!(
+            calls.lines().any(|line| line == call),
+            "{call} was not run with --deep:\n{calls}\n{}",
+            report(&deep)
+        );
+    }
+    sb.cleanup();
 }
 
 #[test]

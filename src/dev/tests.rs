@@ -520,3 +520,141 @@ fn test_the_scan_counts_what_a_clean_would_free() {
     assert!(scan_maven(Some(mine.join("missing"))).is_none());
     assert!(scan_maven(None).is_none());
 }
+
+// ── deno: what is emptied and what is kept ──────────
+
+/// A `DENO_DIR` as Deno fills it: what it fetches and builds, a database of its
+/// own at the top, and what the scripts that ran stored (a KV database and
+/// localStorage, below `location_data`).
+fn deno_dir(name: &str) -> TestDir {
+    let root = TestDir::new(&format!("deno_{name}"));
+    for path in [
+        "deps/https/deno.land/abc123",
+        "gen/js/abc123.js",
+        "npm/registry.npmjs.org/left-pad/1.3.0/package.json",
+        "dep_analysis_cache_v2",
+        "location_data/aGFzaA/kv.sqlite3",
+        "location_data/aGFzaA/local_storage",
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, vec![1u8; 4096]).unwrap();
+    }
+    root
+}
+
+const DENO_KEPT: [&str; 3] = [
+    "location_data/aGFzaA/kv.sqlite3",
+    "location_data/aGFzaA/local_storage",
+    "dep_analysis_cache_v2",
+];
+
+#[test]
+fn test_deno_clean_empties_what_it_fetches_and_builds_and_keeps_the_rest() {
+    let root = deno_dir("clean");
+    let freed = clean_deno(&root);
+    assert!(freed > 0);
+    for dir in DENO_CACHE_DIRS {
+        assert!(root.join(dir).is_dir(), "{dir} itself stays");
+        assert!(!has_entries(&root.join(dir)), "{dir} was not emptied");
+    }
+    for kept in DENO_KEPT {
+        assert!(root.join(kept).is_file(), "{kept} was removed");
+    }
+}
+
+#[test]
+fn test_the_deno_scan_counts_what_a_clean_frees() {
+    let root = deno_dir("scan");
+    let cache = scan_deno(Some(root.to_path_buf())).expect("something to clean");
+    assert_eq!(cache.name, "deno");
+    assert!(!cache.needs_redownload);
+    assert_eq!(cache.size, clean_deno(&root));
+}
+
+#[test]
+fn test_stored_data_alone_is_nothing_to_clean() {
+    let root = TestDir::new("deno_stored_only");
+    fs::create_dir_all(root.join("location_data/aGFzaA")).unwrap();
+    fs::write(
+        root.join("location_data/aGFzaA/kv.sqlite3"),
+        vec![1u8; 4096],
+    )
+    .unwrap();
+    assert!(scan_deno(Some(root.to_path_buf())).is_none());
+    assert_eq!(clean_deno(&root), 0);
+    assert!(root.join("location_data/aGFzaA/kv.sqlite3").is_file());
+    assert!(scan_deno(Some(root.join("missing"))).is_none());
+    assert!(scan_deno(None).is_none());
+}
+
+#[test]
+fn test_a_deno_directory_that_is_a_link_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let real = deno_dir("linked");
+    let holder = TestDir::new("deno_holder");
+    symlink(&real, holder.join("deno")).unwrap();
+    assert!(scan_deno(Some(holder.join("deno"))).is_none());
+    assert_eq!(clean_deno(&holder.join("deno")), 0);
+    assert!(real.join("deps/https/deno.land/abc123").is_file());
+}
+
+#[test]
+fn test_a_link_in_the_deno_directory_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let root = deno_dir("inner_link");
+    let outside = TestDir::new("deno_outside");
+    fs::write(outside.join("precious"), vec![1u8; 4096]).unwrap();
+    fs::remove_dir_all(root.join("npm")).unwrap();
+    symlink(&outside, root.join("npm")).unwrap();
+
+    assert!(
+        clean_deno(&root) > 0,
+        "the other directories are still emptied"
+    );
+    assert!(outside.join("precious").is_file());
+    assert!(fs::symlink_metadata(root.join("npm")).is_ok());
+    assert!(!has_entries(&root.join("deps")));
+}
+
+// ── what waits for --deep ───────────────────────────
+
+/// `scan_all` reads the machine it runs on, so what it files under `--deep` is
+/// checked in its source. A cache that builds read their dependencies from, or
+/// that holds work that took long to do, is not emptied by a plain `--dev`.
+#[test]
+fn test_what_builds_read_from_or_took_work_to_make_waits_for_deep() {
+    let source = include_str!("../dev.rs");
+    let start = source.find("pub fn scan_all()").expect("scan_all is there");
+    let body = &source[start..];
+    let body = &body[..body.find("\n}\n").expect("scan_all ends")];
+
+    for name in [
+        "yarn (berry)",
+        "ccache",
+        "nuget",
+        "gradle",
+        "go modules",
+        "cargo registry/cache",
+        "cargo git/db",
+    ] {
+        let at = body
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} is not in scan_all"));
+        assert!(
+            body[..at].trim_end().ends_with("scan_redownload("),
+            "{name} has to be listed with scan_redownload, so that it waits for --deep"
+        );
+    }
+    // `gem cleanup` is no directory, so it is listed by hand.
+    let gem = body
+        .find("name: \"ruby gems (old versions)\"")
+        .expect("gem is in scan_all");
+    assert!(
+        body[gem..]
+            .lines()
+            .take(4)
+            .any(|line| line.trim() == "needs_redownload: true,"),
+        "old gem versions have to wait for --deep"
+    );
+}

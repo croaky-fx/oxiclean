@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Changed
+- **`--dev` leaves five more caches to `--deep`.** A plain `--dev` treated them as safe,
+  but afterwards a project fails to build, or builds slowly, until it has downloaded,
+  compiled or installed again what they held. Yarn Berry's global cache
+  (`~/.yarn/berry/cache`): Plug'n'Play projects run from it and stop until
+  `yarn install`. Gradle's `caches/` and NuGet's global packages: the builds read their
+  dependencies from there. ccache: `ccache -C` empties the whole compile cache, so the
+  next build compiles everything. Old gem versions (`gem cleanup`): a project whose
+  `Gemfile.lock` names one of them needs `bundle install`. The summary marks them with
+  `⚠`, as it does Go modules and Maven.
+
+### Fixed
+- **`--dev` keeps the data your Deno scripts store.** `deno clean` removes all of
+  `DENO_DIR`, and so did the fallback that emptied it when `deno` was not found. That
+  includes `location_data`, where Deno keeps the localStorage and the default KV
+  database of the scripts you ran, and no download brings those back. `--dev` now
+  empties only `deps`, `gen` and `npm`, and does not run `deno clean`.
+
 ## [1.10.0] - 2026-12-13
 
 ### Highlights

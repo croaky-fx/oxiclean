@@ -22,8 +22,10 @@ unit test that fails loudly if a refactor breaks it.
 | `~/.cache/pypoetry/virtualenvs` | Your environments. Only the download `cache/` is cleaned. |
 | `~/.gradle/wrapper` | Holds the actual Gradle distributions. Only `caches/` goes. |
 | `~/.npm/lib/node_modules` | Globally installed packages. Only `_cacache/` goes. |
+| `~/.cache/deno/location_data` | The localStorage and the default KV database of the Deno scripts you ran. No download brings them back, and `deno clean` removes them along with the cache, so `--dev` does not run it. It empties `deps`, `gen` and `npm` only. |
 | `~/.cache/aura/snapshots` | Package restore points that `aura -B` restores from — state, not cache. `hashes/` (build bookkeeping) is kept for the same reason. |
 | Maven artifacts installed on this machine | `mvn install` and `install:install-file` put things in `~/.m2/repository` that exist nowhere else. Maven records where it fetched each version (`_remote.repositories`), and only a version whose record names a repository for every file is removed. No record, a record that cannot be trusted, files it does not list: kept, and counted in one line. |
+| Yarn Berry's cache, Gradle's `caches/`, NuGet's packages, ccache, old gem versions | Only with `--deep`. Plug'n'Play projects run from Yarn's global cache, Gradle and NuGet builds read their dependencies from theirs, ccache holds compile work that took long to build up, and `gem cleanup` can remove the version that a `Gemfile.lock` names. Each comes back with a download, a compile or a `bundle install`, not on its own. |
 | Gentoo's `DISTDIR`, without `eclean` | Hand-fetched files (what a `RESTRICT=fetch` package needs) are in there, and every other file costs a download. Emptied only with `--deep` or a "y"; `--yes` and `--json` are not an answer. |
 | What is mounted inside a directory being emptied | A bind mount, a network share, a container volume. See [What a cleanup will not follow or empty](#what-a-cleanup-will-not-follow-or-empty). |
 | What `--dev` cleans, when you run `--all` | `--all` leaves it alone. Some of it means gigabyte-scale re-downloads, so you have to ask for `--dev` yourself. |
@@ -651,7 +653,9 @@ regression guards:
 - Nix's reported total is read from its own output, taking the size rather than
   the store-path count that precedes it on the same line
 - The dev cleaner never targets `~/.cargo/bin`, `~/.cache/pypoetry/virtualenvs`,
-  or `~/.gradle/wrapper`
+  `~/.gradle/wrapper` or Deno's `location_data`, and never runs `deno clean`
+- What builds read from, or took work to make (Yarn Berry, Go, Gradle, Maven, NuGet,
+  ccache, old gem versions), is only cleaned with `--deep`
 - `--cache` never selects a model cache (HuggingFace, torch, whisper) or
   application data (JetBrains, Android Studio, Vim), and never says `--dev` can
   clean either (it can't)

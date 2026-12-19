@@ -18,9 +18,13 @@
 //   `pnpm store prune`.
 // * **go**'s module cache is read-only; `rm -rf` fails. Use `go clean
 //   -modcache`.
-// * Anything that triggers a re-download on next build is gated behind
-//   `--deep`. Re-extracting from a local `.crate` file doesn't count as
-//   re-download.
+// * **deno**'s directory is not only a cache: `location_data` holds the
+//   localStorage and the default KV database of the scripts that were run,
+//   which no download brings back, and `deno clean` removes it with the rest.
+//   Only `deps`, `gen` and `npm` are emptied, and `deno clean` is never run.
+// * Anything that makes the next build download, compile or install again is
+//   gated behind `--deep`. Re-extracting from a local `.crate` file doesn't
+//   count as re-download.
 
 use colored::Colorize;
 use std::collections::{BTreeSet, HashSet};
@@ -37,8 +41,8 @@ use crate::utils;
 pub struct DevCache {
     pub name: &'static str,
     pub size: u64,
-    /// `true` if cleaning will force a re-download on the next build.
-    /// Gated behind `--deep`.
+    /// `true` if cleaning means downloading, compiling or installing again on
+    /// the next build. Gated behind `--deep`.
     pub needs_redownload: bool,
     /// Short note shown in the summary (e.g. "store prune", "re-extract only").
     pub note: &'static str,
@@ -347,6 +351,38 @@ fn scan_redownload(
     })
 }
 
+/// What `--dev` empties inside Deno's directory.
+///
+/// `DENO_DIR` also holds `location_data`: the localStorage and the default KV
+/// database of the scripts that were run. No download brings that back, and
+/// `deno clean` removes it with the rest, so the command is never run and only
+/// what Deno fetches or builds is emptied.
+const DENO_CACHE_DIRS: [&str; 3] = ["deps", "gen", "npm"];
+
+/// Whether `path` is a link. A link is not followed, as for every cache that is
+/// measured.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|md| md.is_symlink())
+}
+
+/// Deno's downloads and builds: what [`clean_deno`] empties, measured.
+fn scan_deno(root: Option<PathBuf>) -> Option<DevCache> {
+    let root = root?;
+    if is_link(&root) || !root.is_dir() {
+        return None;
+    }
+    let size: u64 = DENO_CACHE_DIRS
+        .iter()
+        .map(|dir| utils::dir_size(&root.join(dir)))
+        .sum();
+    (size > 0).then_some(DevCache {
+        name: "deno",
+        size,
+        needs_redownload: false,
+        note: "safe (KV and localStorage kept)",
+    })
+}
+
 /// Whether `dir` has anything in it: the cheap question, for deciding that a
 /// cache is there to be mentioned without walking all of it.
 fn has_entries(dir: &Path) -> bool {
@@ -396,7 +432,12 @@ pub fn scan_all() -> Vec<DevCache> {
     if let Some(c) = scan_simple("yarn (classic)", home_join(".cache/yarn"), "safe") {
         out.push(c);
     }
-    if let Some(c) = scan_simple("yarn (berry)", home_join(".yarn/berry/cache"), "safe") {
+    // Plug'n'Play projects run from this cache, so they stop until `yarn install`.
+    if let Some(c) = scan_redownload(
+        "yarn (berry)",
+        home_join(".yarn/berry/cache"),
+        "re-download on next install; PnP projects need yarn install",
+    ) {
         out.push(c);
     }
     if let Some(c) = scan_simple("bun", home_join(".bun/install/cache"), "safe") {
@@ -413,7 +454,7 @@ pub fn scan_all() -> Vec<DevCache> {
     ) {
         out.push(c);
     }
-    if let Some(c) = scan_simple("deno", reported(deno_dir_path()), "safe") {
+    if let Some(c) = scan_deno(reported(deno_dir_path())) {
         out.push(c);
     }
 
@@ -448,19 +489,21 @@ pub fn scan_all() -> Vec<DevCache> {
     }
 
     // ── C/C++ ──
-    if let Some(c) = scan_simple(
+    // `ccache -C` empties the whole cache: the next build compiles everything again.
+    if let Some(c) = scan_redownload(
         "ccache",
         needs_tool("ccache", "ccache", ccache_dir_path()),
-        "safe",
+        "empties the compile cache; next build recompiles",
     ) {
         out.push(c);
     }
 
     // ── .NET ──
-    if let Some(c) = scan_simple(
+    // The packages that projects build against are read from here.
+    if let Some(c) = scan_redownload(
         "nuget",
         needs_tool("nuget", "dotnet", nuget_cache_path()),
-        "safe",
+        "re-download on next restore",
     ) {
         out.push(c);
     }
@@ -508,12 +551,13 @@ pub fn scan_all() -> Vec<DevCache> {
     if utils::which("gem") {
         // gem cleanup doesn't operate on a fixed directory — it walks
         // GEM_PATH and removes old versions. We can't pre-measure it
-        // accurately, but we still want to advertise it.
+        // accurately, but we still want to advertise it. A project whose
+        // Gemfile.lock names one of those versions stops until `bundle install`.
         out.push(DevCache {
             name: "ruby gems (old versions)",
             size: 0,
-            needs_redownload: false,
-            note: "gem cleanup",
+            needs_redownload: true,
+            note: "old versions; locked projects need bundle install",
         });
     }
 
@@ -527,8 +571,13 @@ pub fn scan_all() -> Vec<DevCache> {
     }
 
     // ── JVM ──
-    // Gradle: ONLY `caches/`, never `wrapper/` (distributions).
-    if let Some(c) = scan_simple("gradle", home_join(".gradle/caches"), "safe") {
+    // Gradle: ONLY `caches/`, never `wrapper/` (distributions). The dependencies
+    // of every build are read from it.
+    if let Some(c) = scan_redownload(
+        "gradle",
+        home_join(".gradle/caches"),
+        "re-download on next build",
+    ) {
         out.push(c);
     }
     // Maven local repo. Often huge, and mostly what it can fetch again; what was
@@ -766,6 +815,21 @@ fn clean_dir_contents(path: &Path) -> u64 {
     utils::rm_contents(path)
 }
 
+/// Empty what Deno fetches and builds below `root` ([`DENO_CACHE_DIRS`]), and
+/// leave everything else in its directory, `location_data` above all.
+fn clean_deno(root: &Path) -> u64 {
+    // As the scan: a link is not followed, the directory itself or one in it.
+    if is_link(root) {
+        return 0;
+    }
+    DENO_CACHE_DIRS
+        .iter()
+        .map(|dir| root.join(dir))
+        .filter(|dir| !is_link(dir))
+        .map(|dir| clean_dir_contents(&dir))
+        .sum()
+}
+
 /// Remove what Maven fetched from the repository at `path`, and the directories
 /// that held only that. What is left is said, and is not a failure: it is what
 /// cannot be fetched again.
@@ -959,25 +1023,12 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
             before.saturating_sub(after)
         }
 
-        "deno" => {
-            // Prefer the official command when available; otherwise fall
-            // back to wiping DENO_DIR.
-            if utils::which("deno") {
-                let before = c.size;
-                run_tool(c, "deno", &["clean"]);
-                let after = deno_dir_path()
-                    .dir()
-                    .map(|p| utils::dir_size(&p))
-                    .unwrap_or(0);
-                before.saturating_sub(after)
-            } else {
-                deno_dir_path()
-                    .dir()
-                    .as_deref()
-                    .map(clean_dir_contents)
-                    .unwrap_or(0)
-            }
-        }
+        // Not `deno clean`: it removes `location_data` with the rest.
+        "deno" => deno_dir_path()
+            .dir()
+            .as_deref()
+            .map(clean_deno)
+            .unwrap_or(0),
 
         // ── Python ──
         "pip" => {
@@ -1060,8 +1111,10 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
 
         // ── Ruby ──
         "ruby gems (old versions)" => {
-            // `gem cleanup` removes old versions only — it never touches
-            // currently required gems. Safe by design.
+            // `gem cleanup` removes the old version of a gem that a newer one
+            // replaces, unless an installed gem depends on it. A project whose
+            // Gemfile.lock names that version needs `bundle install` again,
+            // which is why this runs only with `--deep`.
             if run_tool(c, "gem", &["cleanup"]) {
                 // The one line this cache gets: it has no size to report, and a
                 // cleanup that worked should not look like one that did not run.
@@ -1143,7 +1196,10 @@ pub fn run(deep: bool, dry_run: bool, yes: bool) -> u64 {
     print_summary(&caches, deep);
 
     let to_clean = cleanable_size(&caches, deep);
-    if to_clean == 0 && !caches.iter().any(|c| c.name == "ruby gems (old versions)") {
+    // `gem cleanup` has no size to add up: with `--deep` it runs when nothing else
+    // was measured too.
+    let gem_runs = deep && caches.iter().any(|c| c.name == "ruby gems (old versions)");
+    if to_clean == 0 && !gem_runs {
         utils::success("Nothing to clean");
         return 0;
     }
