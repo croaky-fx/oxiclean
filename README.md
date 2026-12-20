@@ -74,8 +74,9 @@ $ oxiclean -A -y
   (HuggingFace, torch, whisper; multi-GB, and nobody clears a 40 GB model as routine
   cleanup) and application data (a JetBrains IDE's Local History, Vim's swap files) are
   kept silently, and dev-tool caches that `--dev` owns are left for `--dev` to handle
-  (with a one-line hint so you know they were skipped). Name more of your own with
-  `--keep` or `OXICLEAN_KEEP` ([below](#keeping-something-in-the-cache)).
+  (with a one-line hint so you know they were skipped, unless `--dev` is part of the
+  same command). Name more of your own with `--keep` or `OXICLEAN_KEEP`
+  ([below](#keeping-something-in-the-cache)).
 - Package manager cache (pacman, apt, dnf, zypper, xbps, apk, portage...)
 - Orphaned packages — things nothing depends on anymore
 - AUR helper cache (paru, yay, trizen, etc.) — *every* helper you have installed,

@@ -498,24 +498,69 @@ fn test_each_cache_left_to_dev_is_cleaned_by_a_tool_that_skip_knows() {
 
 #[test]
 fn test_dev_hint_only_fires_for_dev_caches() {
+    let nothing_left_out = skip::List::parse(&[], None);
+    let hint = |spared: &[&str]| {
+        let spared: Vec<String> = spared.iter().map(|name| name.to_string()).collect();
+        skipped_has_dev_cache(&spared, &nothing_left_out)
+    };
     // A model-only skip must stay silent (no --dev hint): --dev can't clean
     // models, so hinting at it would mislead.
-    assert!(!skipped_has_dev_cache(&["huggingface".to_string()]));
-    assert!(!skipped_has_dev_cache(&["torch".to_string()]));
-    assert!(!skipped_has_dev_cache(&["whisper".to_string()]));
+    assert!(!hint(&["huggingface"]));
+    assert!(!hint(&["torch"]));
+    assert!(!hint(&["whisper"]));
     // Application state is the same: `--dev` cannot clean it either.
-    for state in PROTECTED_STATE_DIRS {
-        assert!(!skipped_has_dev_cache(&[state.to_string()]));
+    for state in PROTECTED_STATE_DIRS.iter().copied() {
+        assert!(!hint(&[state]));
     }
     // A dev cache present → hint fires.
-    assert!(skipped_has_dev_cache(&["pip".to_string()]));
+    assert!(hint(&["pip"]));
     // Mixed → still fires (there IS a dev cache to point at).
-    assert!(skipped_has_dev_cache(&[
-        "huggingface".to_string(),
-        "uv".to_string()
-    ]));
+    assert!(hint(&["huggingface", "uv"]));
     // Nothing skipped → no hint.
-    assert!(!skipped_has_dev_cache(&[]));
+    assert!(!hint(&[]));
+}
+
+#[test]
+fn test_dev_hint_is_not_given_for_a_tool_that_is_left_out_of_dev() {
+    let spared =
+        |dirs: &[&str]| -> Vec<String> { dirs.iter().map(|dir| dir.to_string()).collect() };
+    let left_out = |names: &str| skip::List::parse(&[], Some(names));
+    let nothing_left_out = skip::List::parse(&[], None);
+
+    // Each cache that `--cache` leaves to a tool of `--dev` is a reason to point
+    // at `--dev`, until that tool is left out of it. Poetry's cache is `pypoetry`,
+    // and the tool is `poetry`.
+    for dir in PROTECTED_DEV_DIRS.iter().copied() {
+        let tool = left_to_dev(dir).unwrap();
+        assert!(
+            skipped_has_dev_cache(&spared(&[dir]), &nothing_left_out),
+            "{dir}"
+        );
+        assert!(
+            !skipped_has_dev_cache(&spared(&[dir]), &left_out(tool)),
+            "{dir}"
+        );
+    }
+    // Another tool's cache is still left to `--dev`.
+    assert!(skipped_has_dev_cache(
+        &spared(&["uv", "pip"]),
+        &left_out("uv")
+    ));
+    // The name of the directory is not the name of the tool: `pypoetry` leaves
+    // nothing out (a run refuses it as unknown), `poetry` does.
+    assert!(skipped_has_dev_cache(
+        &spared(&["pypoetry"]),
+        &left_out("pypoetry")
+    ));
+    assert!(!skipped_has_dev_cache(
+        &spared(&["uv", "pip"]),
+        &left_out("uv,pip")
+    ));
+    // What is left out of `--all` has nothing to do with it.
+    assert!(skipped_has_dev_cache(
+        &spared(&["uv"]),
+        &left_out("aur,cache")
+    ));
 }
 
 // ── Sizes, and the directories that are measured ──
@@ -790,7 +835,10 @@ fn test_partition_keeps_application_state_and_model_weights() {
     }
     // Kept silently: `--dev` does not clean them, so there is nothing to
     // point the user at.
-    assert!(!skipped_has_dev_cache(&skipped));
+    assert!(!skipped_has_dev_cache(
+        &skipped,
+        &skip::List::parse(&[], None)
+    ));
 }
 
 #[test]

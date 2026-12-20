@@ -34,7 +34,10 @@ unit test that fails loudly if a refactor breaks it.
 
 Dev-tool caches that live under `~/.cache` are skipped by `--cache` and left to
 `--dev`, which cleans each with its own correct per-tool command. A one-line hint
-tells you when that happened, so a skip is never silent.
+tells you when that happened, so a skip does not go unnoticed. The hint is left out
+where `--dev` would not help: when `--dev` runs in the same command, and for a tool
+that `OXICLEAN_SKIP` leaves out of `--dev`. (`--cache` on its own does not read the
+variable.)
 
 ### Immutable and atomic systems
 

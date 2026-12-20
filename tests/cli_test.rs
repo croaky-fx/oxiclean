@@ -1752,3 +1752,57 @@ fn test_the_doctor_names_the_variables_that_move_a_cache_and_not_what_they_hold(
         assert!(!said.contains(kept_back), "{kept_back}\n{}", report(&out));
     }
 }
+
+// ── What --cache says of the caches it leaves to --dev ──
+
+const DEV_HINT: &str = "Some dev-tool caches skipped — remove them with --dev";
+
+/// A home with the cache of uv in it, which `--cache` leaves to `--dev`.
+fn home_with_a_dev_cache(name: &str) -> Home {
+    let home = Home::new(name);
+    home.put(".cache/uv/archive-v0/a");
+    home
+}
+
+#[test]
+fn test_cache_points_at_dev_for_the_dev_tool_caches_it_leaves_alone() {
+    let home = home_with_a_dev_cache("dev_hint");
+    let out = home.run_ok(&["--cache", "--dry-run"]);
+    assert!(stdout(&out).contains(DEV_HINT), "{}", report(&out));
+
+    // `--all` and `--dev` read `OXICLEAN_SKIP`, and `--cache` on its own does not.
+    let out = run_with_skip(&home, &["--cache", "--dry-run"], "uv");
+    succeeded(&out);
+    assert!(stdout(&out).contains(DEV_HINT), "{}", report(&out));
+}
+
+#[test]
+fn test_cache_does_not_point_at_dev_when_dev_runs_in_the_same_command() {
+    let home = home_with_a_dev_cache("dev_hint_dev_runs");
+    let out = home.run_ok(&["--cache", "--dev", "--dry-run"]);
+    let said = stdout(&out);
+    assert!(said.contains("Dev Cache"), "{}", report(&out));
+    assert!(!said.contains(DEV_HINT), "{}", report(&out));
+}
+
+#[test]
+fn test_cache_does_not_point_at_a_dev_tool_that_the_variable_leaves_out() {
+    // With the system operations left out, `--all` is the cache and the trash.
+    let home = home_with_a_dev_cache("dev_hint_left_out");
+    let out = run_with_skip(
+        &home,
+        &["--all", "--dry-run"],
+        &format!("{SYSTEM_OPERATIONS},uv"),
+    );
+    succeeded(&out);
+    assert!(!stdout(&out).contains(DEV_HINT), "{}", report(&out));
+
+    // The name of another tool leaves uv to `--dev`, which would still clean it.
+    let out = run_with_skip(
+        &home,
+        &["--all", "--dry-run"],
+        &format!("{SYSTEM_OPERATIONS},pip"),
+    );
+    succeeded(&out);
+    assert!(stdout(&out).contains(DEV_HINT), "{}", report(&out));
+}

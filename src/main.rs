@@ -582,7 +582,15 @@ fn main() {
         // held back either way — it stores state (aura's snapshots) that a
         // wholesale wipe would destroy.
         run.home_step("cache", "User Cache", foreign, || {
-            clean::user_cache(cli.dry_run, cli.yes, &sys.aur_helpers, ops.aur, &keep)
+            clean::user_cache(
+                cli.dry_run,
+                cli.yes,
+                &sys.aur_helpers,
+                ops.aur,
+                &keep,
+                &skip,
+                ops.dev,
+            )
         });
     }
 

@@ -6,6 +6,7 @@ use crate::detect::{AurHelper, Distro, Privilege};
 use crate::keep;
 use crate::mounts::Mounts;
 use crate::roots;
+use crate::skip;
 use crate::utils;
 
 // Which helper commands are allowed to print their own output.
@@ -548,7 +549,9 @@ fn pkg_cache_dir(distro: &Distro) -> Option<PathBuf> {
 //     would point nowhere.
 //   * `PROTECTED_DEV_DIRS` — dev-tool caches that `--dev` owns and cleans with
 //     the correct per-tool command. When one of these is present we skip it
-//     here and print a single hint pointing the user at `--dev`.
+//     here and print a single hint pointing the user at `--dev`, unless `--dev`
+//     runs in the same command or the tool is left out of `--dev` (`--skip`,
+//     `OXICLEAN_SKIP`): the hint would lead nowhere.
 //
 // All three lists together are what `partition_cache_entries` protects from
 // deletion; only the dev list drives the printed hint.
@@ -801,13 +804,16 @@ fn entry_size(p: &Path, mounts: &Mounts) -> u64 {
     }
 }
 
-/// True if any of the spared entries is a dev-tool cache (so we should print
-/// the `--dev` hint). Model caches and application state are excluded — they're
-/// kept silently because nothing, not even `--dev`, removes them.
-fn skipped_has_dev_cache(skipped: &[String]) -> bool {
+/// True if any of the spared entries is a dev-tool cache that `--dev` would
+/// clean (so we should print the `--dev` hint). Model caches and application
+/// state are excluded — they're kept silently because nothing, not even
+/// `--dev`, removes them — and so is the cache of a tool that `skip` leaves out
+/// of `--dev`, which a run of `--dev` would pass by as well.
+fn skipped_has_dev_cache(skipped: &[String], skip: &skip::List) -> bool {
     skipped
         .iter()
-        .any(|name| PROTECTED_DEV_DIRS.contains(&name.as_str()))
+        .filter_map(|name| left_to_dev(name))
+        .any(|tool| !skip.leaves_out(tool))
 }
 
 /// True if any of the spared entries belongs to a hand-pruned helper (i.e. one
@@ -862,6 +868,8 @@ pub fn user_cache(
     helpers: &[AurHelper],
     aur_running: bool,
     keep: &keep::List,
+    skip: &skip::List,
+    dev_runs: bool,
 ) -> u64 {
     utils::section("User Cache");
 
@@ -956,8 +964,10 @@ pub fn user_cache(
     // point the user at the flag that *can* clean it. Model caches (HuggingFace,
     // torch, whisper) and application state (JetBrains, Vim) are kept silently:
     // neither `--cache` nor `--dev` removes them, so naming them here would just
-    // be noise (and "clean with --dev" a false lead).
-    if skipped_has_dev_cache(&skipped) {
+    // be noise (and "clean with --dev" a false lead). Nor is it said when `--dev`
+    // runs in this command and cleans them next, or for a tool that is left out of
+    // `--dev`: the advice would be stale, or lead to a run that passes it by.
+    if !dev_runs && skipped_has_dev_cache(&skipped, skip) {
         utils::skip("Some dev-tool caches skipped — remove them with --dev");
     }
 

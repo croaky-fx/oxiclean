@@ -35,6 +35,10 @@
   next build compiles everything. Old gem versions (`gem cleanup`): a project whose
   `Gemfile.lock` names one of them needs `bundle install`. The summary marks them with
   `⚠`, as it does Go modules and Maven.
+- **`--cache` stops pointing at `--dev` where that leads nowhere.** The hint about the
+  dev-tool caches it had spared was printed even when `--dev` ran in the same command,
+  and when `OXICLEAN_SKIP` kept the tool out of `--dev`. It is left out in both cases
+  now. `--cache` on its own does not read the variable, so there the hint stays.
 
 ### Fixed
 - **`--dev` keeps the data your Deno scripts store.** `deno clean` removes all of
