@@ -419,31 +419,82 @@ fn needs_tool(name: &str, tool: &str, root: Root) -> Option<PathBuf> {
     None
 }
 
-/// Build the full list of dev-tool caches present on this system.
+/// What a tool's caches come to on this machine: often one, four for cargo, and
+/// none where the tool is not used.
+type Scan = fn() -> Vec<DevCache>;
+
+/// The tools `--dev` cleans, under the names that `--skip` knows them by, in the
+/// order of the summary. A tool is skipped whole and before it is looked at, so
+/// nothing of it is measured, and nothing is said about it.
+const TOOLS: [(&str, Scan); 18] = [
+    ("npm", scan_npm),
+    ("yarn", scan_yarn),
+    ("bun", scan_bun),
+    ("pnpm", scan_pnpm),
+    ("deno", scan_deno_dir),
+    ("pip", scan_pip),
+    ("uv", scan_uv),
+    ("pipenv", scan_pipenv),
+    ("poetry", scan_poetry),
+    ("conda", scan_conda),
+    ("ccache", scan_ccache),
+    ("nuget", scan_nuget),
+    ("cargo", scan_cargo),
+    ("go", scan_go),
+    ("gem", scan_gem),
+    ("composer", scan_composer),
+    ("gradle", scan_gradle),
+    ("maven", scan_maven_repository),
+];
+
+/// Whether `name` is one of the tools that `--dev` cleans.
+pub(crate) fn is_tool(name: &str) -> bool {
+    TOOLS.iter().any(|(tool, _)| *tool == name)
+}
+
+/// The names of the tools, in the order of the summary.
+pub(crate) fn tool_names() -> impl Iterator<Item = &'static str> {
+    TOOLS.iter().map(|(tool, _)| *tool)
+}
+
+/// The dev-tool caches present on this system, leaving out the tools in `skip`.
 /// Tools that aren't installed (or whose cache doesn't exist yet)
 /// are silently omitted.
-pub fn scan_all() -> Vec<DevCache> {
-    let mut out: Vec<DevCache> = Vec::new();
+pub fn scan_all(skip: &[&str]) -> Vec<DevCache> {
+    TOOLS
+        .iter()
+        .filter(|(tool, _)| !skip.contains(tool))
+        .flat_map(|(_, scan)| scan())
+        .collect()
+}
 
-    // ── Node ecosystem ──
-    if let Some(c) = scan_simple("npm", home_join(".npm/_cacache"), "safe") {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple("yarn (classic)", home_join(".cache/yarn"), "safe") {
-        out.push(c);
-    }
+fn one(cache: Option<DevCache>) -> Vec<DevCache> {
+    cache.into_iter().collect()
+}
+
+// ── Node ecosystem ──
+
+fn scan_npm() -> Vec<DevCache> {
+    one(scan_simple("npm", home_join(".npm/_cacache"), "safe"))
+}
+
+fn scan_yarn() -> Vec<DevCache> {
+    let classic = scan_simple("yarn (classic)", home_join(".cache/yarn"), "safe");
     // Plug'n'Play projects run from this cache, so they stop until `yarn install`.
-    if let Some(c) = scan_redownload(
+    let berry = scan_redownload(
         "yarn (berry)",
         home_join(".yarn/berry/cache"),
         "re-download on next install; PnP projects need yarn install",
-    ) {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple("bun", home_join(".bun/install/cache"), "safe") {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple(
+    );
+    classic.into_iter().chain(berry).collect()
+}
+
+fn scan_bun() -> Vec<DevCache> {
+    one(scan_simple("bun", home_join(".bun/install/cache"), "safe"))
+}
+
+fn scan_pnpm() -> Vec<DevCache> {
+    one(scan_simple(
         "pnpm",
         needs_tool(
             "pnpm",
@@ -451,32 +502,38 @@ pub fn scan_all() -> Vec<DevCache> {
             pnpm_store_path().map_or(Root::Absent, Root::Dir),
         ),
         "store prune",
-    ) {
-        out.push(c);
-    }
-    if let Some(c) = scan_deno(reported(deno_dir_path())) {
-        out.push(c);
-    }
+    ))
+}
 
-    // ── Python ecosystem ──
-    if let Some(c) = scan_simple("pip", reported(pip_cache_path()), "safe") {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple("uv", reported(uv_cache_path()), "safe") {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple("pipenv", home_join(".cache/pipenv"), "safe") {
-        out.push(c);
-    }
-    // poetry: ONLY `cache/`, never `virtualenvs/`
-    if let Some(c) = scan_simple(
+fn scan_deno_dir() -> Vec<DevCache> {
+    one(scan_deno(reported(deno_dir_path())))
+}
+
+// ── Python ecosystem ──
+
+fn scan_pip() -> Vec<DevCache> {
+    one(scan_simple("pip", reported(pip_cache_path()), "safe"))
+}
+
+fn scan_uv() -> Vec<DevCache> {
+    one(scan_simple("uv", reported(uv_cache_path()), "safe"))
+}
+
+fn scan_pipenv() -> Vec<DevCache> {
+    one(scan_simple("pipenv", home_join(".cache/pipenv"), "safe"))
+}
+
+/// poetry: ONLY `cache/`, never `virtualenvs/`
+fn scan_poetry() -> Vec<DevCache> {
+    one(scan_simple(
         "poetry",
         home_join(".cache/pypoetry/cache"),
         "safe (virtualenvs preserved)",
-    ) {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple(
+    ))
+}
+
+fn scan_conda() -> Vec<DevCache> {
+    one(scan_simple(
         "conda",
         needs_tool(
             "conda",
@@ -484,109 +541,115 @@ pub fn scan_all() -> Vec<DevCache> {
             conda_cache_path().map_or(Root::Absent, Root::Dir),
         ),
         "safe",
-    ) {
-        out.push(c);
-    }
+    ))
+}
 
-    // ── C/C++ ──
-    // `ccache -C` empties the whole cache: the next build compiles everything again.
-    if let Some(c) = scan_redownload(
+// ── C/C++ ──
+
+/// `ccache -C` empties the whole cache: the next build compiles everything again.
+fn scan_ccache() -> Vec<DevCache> {
+    one(scan_redownload(
         "ccache",
         needs_tool("ccache", "ccache", ccache_dir_path()),
         "empties the compile cache; next build recompiles",
-    ) {
-        out.push(c);
-    }
+    ))
+}
 
-    // ── .NET ──
-    // The packages that projects build against are read from here.
-    if let Some(c) = scan_redownload(
+// ── .NET ──
+
+/// The packages that projects build against are read from here.
+fn scan_nuget() -> Vec<DevCache> {
+    one(scan_redownload(
         "nuget",
         needs_tool("nuget", "dotnet", nuget_cache_path()),
         "re-download on next restore",
-    ) {
-        out.push(c);
-    }
+    ))
+}
 
-    // ── Rust ──
-    if let Some(c) = scan_simple(
-        "cargo registry/src",
-        home_join(".cargo/registry/src"),
-        "re-extract only",
-    ) {
-        out.push(c);
-    }
-    if let Some(c) = scan_simple(
-        "cargo git/checkouts",
-        home_join(".cargo/git/checkouts"),
-        "re-extract only",
-    ) {
-        out.push(c);
-    }
-    if let Some(c) = scan_redownload(
-        "cargo registry/cache",
-        home_join(".cargo/registry/cache"),
-        "re-download on next build",
-    ) {
-        out.push(c);
-    }
-    if let Some(c) = scan_redownload(
-        "cargo git/db",
-        home_join(".cargo/git/db"),
-        "re-download on next build",
-    ) {
-        out.push(c);
-    }
+// ── Rust ──
 
-    // ── Go ──
-    if let Some(c) = scan_redownload(
+fn scan_cargo() -> Vec<DevCache> {
+    [
+        scan_simple(
+            "cargo registry/src",
+            home_join(".cargo/registry/src"),
+            "re-extract only",
+        ),
+        scan_simple(
+            "cargo git/checkouts",
+            home_join(".cargo/git/checkouts"),
+            "re-extract only",
+        ),
+        scan_redownload(
+            "cargo registry/cache",
+            home_join(".cargo/registry/cache"),
+            "re-download on next build",
+        ),
+        scan_redownload(
+            "cargo git/db",
+            home_join(".cargo/git/db"),
+            "re-download on next build",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+// ── Go ──
+
+fn scan_go() -> Vec<DevCache> {
+    one(scan_redownload(
         "go modules",
         needs_tool("go modules", "go", go_modcache_path()),
         "re-download on next build",
-    ) {
-        out.push(c);
-    }
+    ))
+}
 
-    // ── Ruby ──
-    if utils::which("gem") {
-        // gem cleanup doesn't operate on a fixed directory — it walks
-        // GEM_PATH and removes old versions. We can't pre-measure it
-        // accurately, but we still want to advertise it. A project whose
-        // Gemfile.lock names one of those versions stops until `bundle install`.
-        out.push(DevCache {
-            name: "ruby gems (old versions)",
-            size: 0,
-            needs_redownload: true,
-            note: "old versions; locked projects need bundle install",
-        });
-    }
+// ── Ruby ──
 
-    // ── PHP ──
-    if let Some(c) = scan_simple(
+fn scan_gem() -> Vec<DevCache> {
+    if !utils::which("gem") {
+        return Vec::new();
+    }
+    // gem cleanup doesn't operate on a fixed directory — it walks
+    // GEM_PATH and removes old versions. We can't pre-measure it
+    // accurately, but we still want to advertise it. A project whose
+    // Gemfile.lock names one of those versions stops until `bundle install`.
+    vec![DevCache {
+        name: "ruby gems (old versions)",
+        size: 0,
+        needs_redownload: true,
+        note: "old versions; locked projects need bundle install",
+    }]
+}
+
+// ── PHP ──
+
+fn scan_composer() -> Vec<DevCache> {
+    one(scan_simple(
         "composer",
         needs_tool("composer", "composer", composer_cache_path()),
         "safe",
-    ) {
-        out.push(c);
-    }
+    ))
+}
 
-    // ── JVM ──
-    // Gradle: ONLY `caches/`, never `wrapper/` (distributions). The dependencies
-    // of every build are read from it.
-    if let Some(c) = scan_redownload(
+// ── JVM ──
+
+/// Gradle: ONLY `caches/`, never `wrapper/` (distributions). The dependencies
+/// of every build are read from it.
+fn scan_gradle() -> Vec<DevCache> {
+    one(scan_redownload(
         "gradle",
         home_join(".gradle/caches"),
         "re-download on next build",
-    ) {
-        out.push(c);
-    }
-    // Maven local repo. Often huge, and mostly what it can fetch again; what was
-    // installed on this machine is not that, and stays (see `read_maven_repo`).
-    if let Some(c) = scan_maven(home_join(".m2/repository")) {
-        out.push(c);
-    }
+    ))
+}
 
-    out
+/// Maven local repo. Often huge, and mostly what it can fetch again; what was
+/// installed on this machine is not that, and stays (see `read_maven_repo`).
+fn scan_maven_repository() -> Vec<DevCache> {
+    one(scan_maven(home_join(".m2/repository")))
 }
 
 /// Total size of all detected caches.
@@ -1182,12 +1245,13 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
     }
 }
 
-/// Run the whole dev-cache workflow. Returns total bytes freed.
-pub fn run(deep: bool, dry_run: bool, yes: bool) -> u64 {
+/// Run the whole dev-cache workflow, without the tools in `skip`. Returns total
+/// bytes freed.
+pub fn run(deep: bool, dry_run: bool, yes: bool, skip: &[&str]) -> u64 {
     utils::section("Dev Cache");
 
     utils::info("Scanning...");
-    let caches = scan_all();
+    let caches = scan_all(skip);
     if caches.is_empty() {
         utils::info("No dev-tool caches detected");
         return 0;

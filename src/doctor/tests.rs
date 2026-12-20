@@ -42,6 +42,7 @@ fn arch() -> Facts {
         },
         moved_caches: vec!["UV_CACHE_DIR".into()],
         keep: Vec::new(),
+        skip: Vec::new(),
         path_left_out: Vec::new(),
         env_removed: Vec::new(),
     }
@@ -498,8 +499,23 @@ fn test_a_place_inside_an_entry_says_that_all_of_the_entry_is_kept() {
             whole,
             "kept",
             "--cache never removes JetBrains",
-            "--cache leaves uv alone anyway, and --dev still cleans it",
+            "--cache leaves uv alone anyway, and --dev still cleans it; --skip uv stops that",
             "no thumbnails in the cache directory",
+        ]
+    );
+}
+
+#[test]
+fn test_a_cache_left_to_dev_names_the_tool_that_skip_knows_it_by() {
+    let rows = keep_rows_of("pypoetry:ccache", &["pypoetry", "ccache"]);
+    let details: Vec<&str> = rows.iter().map(|row| row.detail.as_str()).collect();
+    assert_eq!(
+        details,
+        [
+            "--cache leaves pypoetry alone anyway, and --dev still cleans it; \
+             --skip poetry stops that",
+            "--cache leaves ccache alone anyway, and --dev still cleans it; \
+             --skip ccache stops that",
         ]
     );
 }
@@ -621,6 +637,102 @@ fn test_the_keep_list_is_in_the_text_and_in_the_json() {
             }
         ])
     );
+}
+
+// ── The skip list ──
+
+fn skip_rows_of(value: &str) -> Vec<SkipRow> {
+    skip_for(Ok(Some(value.to_string())), &|text| text.to_string())
+}
+
+#[test]
+fn test_each_name_of_the_skip_list_says_what_it_comes_to() {
+    let rows = skip_rows_of("aur,uv pacakges,trim,dev");
+    let said: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|row| (row.entry.as_str(), row.status, row.detail.as_str()))
+        .collect();
+    let unknown = "not an operation of --all or a tool of --dev";
+    assert_eq!(
+        said,
+        [
+            ("aur", "operation", "left out of --all"),
+            ("uv", "dev_tool", "left out of --dev"),
+            ("pacakges", "not_understood", unknown),
+            ("trim", "not_understood", unknown),
+            ("dev", "not_understood", unknown),
+        ]
+    );
+}
+
+#[test]
+fn test_a_skip_list_that_is_not_text_is_reported_and_an_empty_one_is_nothing() {
+    let rows = skip_for(Err("OXICLEAN_SKIP is not valid UTF-8".into()), &|text| {
+        text.to_string()
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entry, "OXICLEAN_SKIP");
+    assert_eq!(rows[0].status, "not_understood");
+    for value in [None, Some(""), Some(", ,")] {
+        let rows = skip_for(Ok(value.map(str::to_string)), &|text| text.to_string());
+        assert!(rows.is_empty(), "{value:?}");
+    }
+}
+
+#[test]
+fn test_a_name_of_the_skip_list_is_written_with_the_home_directory_as_a_tilde() {
+    let at = "/home/ann";
+    let rows = skip_for(Ok(Some("/home/ann/x,aur".into())), &|text| {
+        tilde(text, Some(at))
+    });
+    assert_eq!(rows[0].entry, "~/x");
+    assert_eq!(rows[1].entry, "aur");
+}
+
+#[test]
+fn test_the_skip_list_is_in_the_text_and_in_the_json() {
+    let said = text(&arch());
+    assert!(
+        has(&said, "Skip list", "none set (OXICLEAN_SKIP)"),
+        "{said}"
+    );
+    assert_eq!(parsed(&arch())["places"]["skip"], serde_json::json!([]));
+
+    let mut f = arch();
+    f.skip = skip_rows_of("aur,uv,nope");
+    let said = text(&f);
+    assert!(has(&said, "Skip list", "set (OXICLEAN_SKIP)"), "{said}");
+    assert!(has(&said, "", "aur: left out of --all"), "{said}");
+    assert!(has(&said, "", "uv: left out of --dev"), "{said}");
+    assert!(
+        has(
+            &said,
+            "",
+            "nope: not an operation of --all or a tool of --dev"
+        ),
+        "{said}"
+    );
+    assert_eq!(
+        parsed(&f)["places"]["skip"],
+        serde_json::json!([
+            {"entry": "aur", "status": "operation", "detail": "left out of --all"},
+            {"entry": "uv", "status": "dev_tool", "detail": "left out of --dev"},
+            {
+                "entry": "nope",
+                "status": "not_understood",
+                "detail": "not an operation of --all or a tool of --dev"
+            }
+        ])
+    );
+}
+
+#[test]
+fn test_a_name_of_the_skip_list_cannot_move_the_cursor_of_the_report() {
+    let mut f = arch();
+    f.skip = skip_rows_of("a\u{1b}[2Jb");
+    let said = text(&f);
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.contains("a\\u{1b}[2Jb"), "{said}");
 }
 
 #[test]

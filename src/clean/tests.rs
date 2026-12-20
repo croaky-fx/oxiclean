@@ -479,6 +479,24 @@ fn test_protected_list_covers_models_and_dev_caches() {
 }
 
 #[test]
+fn test_each_cache_left_to_dev_is_cleaned_by_a_tool_that_skip_knows() {
+    for name in PROTECTED_DEV_DIRS {
+        let tool = left_to_dev(name).unwrap_or_else(|| panic!("{name} is left to no tool"));
+        assert!(
+            crate::dev::is_tool(tool),
+            "{name} is cleaned by {tool}, which --skip does not know"
+        );
+    }
+    // Poetry's directory is not named for it; the others are.
+    assert_eq!(left_to_dev("pypoetry"), Some("poetry"));
+    assert_eq!(left_to_dev("uv"), Some("uv"));
+    // What `--cache` spares for another reason is left to no tool.
+    for name in ["mozilla", "huggingface", "JetBrains", "poetry", ""] {
+        assert_eq!(left_to_dev(name), None, "{name:?}");
+    }
+}
+
+#[test]
 fn test_dev_hint_only_fires_for_dev_caches() {
     // A model-only skip must stay silent (no --dev hint): --dev can't clean
     // models, so hinting at it would mislead.

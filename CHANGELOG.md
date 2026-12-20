@@ -11,8 +11,21 @@
   understood (`..` in it, `~name`) stops the run before anything is removed.
   `--doctor` lists each entry of `OXICLEAN_KEEP` and what it comes to, and `--json`
   gives the same under `places.keep`.
+- **`--skip` takes the tools of `--dev` as well, and `OXICLEAN_SKIP` keeps a list for
+  every run.** `--dev --skip cargo,go` leaves those tools out whole, before anything of
+  them is looked at or started, with or without `--deep`. The variable takes the same
+  names as the flag, the two add up, and both only take something out of a run. On the
+  command line a name has to suit the run (`--skip uv` needs `--dev`); in the variable
+  the names that don't are passed over, and a run says what the variable left out. A
+  name that nothing is called stops the run before anything is removed. `--doctor`
+  lists each name of `OXICLEAN_SKIP` and what it comes to (`places.skip` in `--json`),
+  and for a cache that `--cache` leaves to `--dev` it names the `--skip` that keeps
+  `--dev` from it.
 
 ### Changed
+- **`--all` with everything left out says so.** `--skip` naming every operation used to
+  report that no operation was selected, as if `--all` had been forgotten. It now says
+  that everything `--all` selects is left out, and ends with status 1 as before.
 - **`--dev` leaves five more caches to `--deep`.** A plain `--dev` treated them as safe,
   but afterwards a project fails to build, or builds slowly, until it has downloaded,
   compiled or installed again what they held. Yarn Berry's global cache

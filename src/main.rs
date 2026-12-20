@@ -7,6 +7,7 @@ mod fixture;
 mod keep;
 mod mounts;
 mod roots;
+mod skip;
 #[cfg(test)]
 mod testdir;
 mod update;
@@ -132,10 +133,12 @@ struct Cli {
     #[arg(short = 'A', long)]
     all: bool,
 
-    /// Skip specific operations when using --all (comma-separated). Valid names:
-    /// cache, packages, orphans, aur, flatpak, snap, journal, trash, coredumps.
-    /// Only meaningful together with --all; using it otherwise is an error.
-    #[arg(long, value_name = "OPS", value_delimiter = ',')]
+    /// Leave things out of the run (comma-separated). With --all: cache,
+    /// packages, orphans, aur, flatpak, snap, journal, trash, coredumps. With
+    /// --dev: npm, yarn, bun, pnpm, deno, pip, uv, pipenv, poetry, conda, ccache,
+    /// nuget, cargo, go, gem, composer, gradle, maven. Added to the names in the
+    /// environment variable OXICLEAN_SKIP, of which a run uses those that suit it.
+    #[arg(long, value_name = "NAMES", value_delimiter = ',')]
     skip: Vec<String>,
 
     /// Keep entries of the cache directory when cleaning it (--cache, --all):
@@ -207,8 +210,8 @@ struct Cli {
 /// `let do_x = ...` lines nobody can assert on:
 ///   1. `--all` enables the system operations but **never** `--dev` or `--trim`
 ///      (those have very different trade-offs and must be opt-in).
-///   2. `--skip` only *subtracts* from `--all`, and only the recognised system
-///      operations can be skipped.
+///   2. `--skip` and `OXICLEAN_SKIP` only *subtract* from what `--all` selects,
+///      and only the recognised system operations can be left out that way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Ops {
     cache: bool,
@@ -224,45 +227,16 @@ struct Ops {
     trim: bool,
 }
 
-/// The operations `--all` turns on — and therefore the only names `--skip`
-/// accepts. `dev` and `trim` are deliberately absent: they are never part of
-/// `--all`, so skipping them would be meaningless.
-const SKIPPABLE_OPS: &[&str] = &[
-    "cache",
-    "packages",
-    "orphans",
-    "aur",
-    "flatpak",
-    "snap",
-    "journal",
-    "trash",
-    "coredumps",
-];
-
 impl Ops {
-    /// Resolve the requested operations from parsed CLI flags.
-    ///
-    /// Returns `Err(message)` for user errors (`--skip` without `--all`, or an
-    /// unknown skip name) so `main()` can report them uniformly.
-    fn resolve(cli: &Cli) -> Result<Ops, String> {
-        // `--skip` is a modifier on `--all`; on its own it's almost certainly a
-        // mistake (the user listed things to skip but never asked to clean
-        // everything). Reject it clearly instead of silently doing nothing.
-        if !cli.skip.is_empty() && !cli.all {
-            return Err("--skip only works together with --all".to_string());
-        }
-        for name in &cli.skip {
-            let name = name.trim();
-            if !SKIPPABLE_OPS.contains(&name) {
-                return Err(format!(
-                    "unknown --skip operation '{name}'. Valid: {}",
-                    SKIPPABLE_OPS.join(", ")
-                ));
-            }
-        }
-        let skipped = |op: &str| cli.skip.iter().any(|s| s.trim() == op);
+    /// Resolve the requested operations from parsed CLI flags, and the names to
+    /// leave out of them (checked by [`skip_list`]).
+    fn resolve(cli: &Cli, skip: &skip::List) -> Ops {
+        // Names are left out of what `--all` selects. Without `--all` there is
+        // nothing for them to take away from, and an operation that was asked for
+        // by name is run.
+        let skipped = |op: &str| cli.all && skip.leaves_out(op);
 
-        Ok(Ops {
+        Ops {
             cache: (cli.all || cli.cache) && !skipped("cache"),
             packages: (cli.all || cli.packages) && !skipped("packages"),
             orphans: (cli.all || cli.orphans) && !skipped("orphans"),
@@ -277,7 +251,7 @@ impl Ops {
             // maintenance rather than cache cleanup.
             dev: cli.dev,
             trim: cli.trim,
-        })
+        }
     }
 
     /// True if at least one operation is selected.
@@ -339,7 +313,7 @@ fn keep_list(
         }
         // `--all` and no cache: the cache was skipped.
         return Err(if cli.all {
-            "--keep has nothing to keep: --skip cache leaves the cache alone"
+            "--keep has nothing to keep: --skip cache or OXICLEAN_SKIP leaves the cache alone"
         } else {
             "--keep only works when the cache is cleaned (--cache, or --all)"
         }
@@ -350,6 +324,24 @@ fn keep_list(
         Some(why) => Err(why),
         None => Ok(list),
     }
+}
+
+/// What a run leaves out, from `--skip` and `OXICLEAN_SKIP`. The variable is for
+/// the runs that have something to leave out of, `--all` and `--dev`: any other
+/// run does not read it, so that a value it cannot use does not stop a run that it
+/// was never meant for. `env` reads a variable.
+fn skip_list(
+    cli: &Cli,
+    env: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> Result<skip::List, String> {
+    let from_env = if cli.all || cli.dev {
+        env(skip::ENV)?
+    } else {
+        None
+    };
+    let list = skip::List::parse(&cli.skip, from_env.as_deref());
+    skip::check(&list, cli.all, cli.dev)?;
+    Ok(list)
 }
 
 fn main() {
@@ -410,10 +402,11 @@ fn main() {
         std::process::exit(update::run(cli.yes));
     }
 
-    let ops = match Ops::resolve(&cli) {
-        Ok(o) => o,
+    let skip = match skip_list(&cli, &utils::env_text) {
+        Ok(list) => list,
         Err(msg) => refuse_to_start(cli.json, &msg),
     };
+    let ops = Ops::resolve(&cli, &skip);
     let keep = match keep_list(&cli, &ops, &utils::env_text) {
         Ok(list) => list,
         Err(msg) => refuse_to_start(cli.json, &msg),
@@ -428,8 +421,19 @@ fn main() {
 
     if !ops.any() {
         utils::banner(env!("CARGO_PKG_VERSION"));
+        // `--all` always selects something, so if it was given and nothing is left,
+        // everything was left out.
+        let all_left_out = "everything that --all selects is left out by --skip or OXICLEAN_SKIP";
         if cli.json {
-            outln!("{}", json_error("no operation selected"));
+            let why = if cli.all {
+                format!("nothing left to do: {all_left_out}")
+            } else {
+                "no operation selected".to_string()
+            };
+            outln!("{}", json_error(&why));
+        } else if cli.all {
+            outln!("  {} Nothing left to do: {all_left_out}.", "✘".red().bold());
+            outln!();
         } else {
             outln!(
                 "  {} No operation selected. Use {} for all, or select specific operations.",
@@ -489,6 +493,18 @@ fn main() {
         if sys.has_nix && sys.distro != Distro::Nix {
             // Only mention Nix here on non-NixOS systems — on NixOS it's obvious.
             outln!("  {} {}", "Nix:".white().bold(), "detected ✔".green());
+        }
+
+        // What the variable leaves out of this run. A setting made long ago is
+        // not in the command, so the run says it.
+        let by_the_variable = skip.left_out_by_the_variable(cli.all, cli.dev);
+        if !by_the_variable.is_empty() {
+            outln!(
+                "  {} {} {}",
+                "Skipping:".white().bold(),
+                by_the_variable.join(", ").cyan(),
+                format!("({})", skip::ENV).dimmed()
+            );
         }
 
         // HDD warning: cleanup on a spinning disk can take noticeably longer,
@@ -652,7 +668,7 @@ fn main() {
 
     if ops.dev {
         run.home_step("dev", "Dev Cache", foreign, || {
-            dev::run(cli.deep, cli.dry_run, yes)
+            dev::run(cli.deep, cli.dry_run, yes, &skip.tools())
         });
     }
 

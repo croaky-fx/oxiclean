@@ -229,8 +229,8 @@ oxiclean --flatpak --snap
 oxiclean --coredumps           # just clear saved crash dumps
 ```
 
-Or run everything *except* a couple of things with `--skip` (only valid
-alongside `--all`):
+Or run everything *except* a couple of things with `--skip` (more
+[below](#leaving-something-out)):
 
 ```bash
 oxiclean --all --skip packages         # everything but the package cache
@@ -289,8 +289,60 @@ entry of `OXICLEAN_KEEP` and what it comes to.
 - `--keep` is an error in a run that doesn't clean the cache, and the variable is not
   looked at there. `OXICLEAN_KEEP=~/.cache`, the directory itself, means nothing is
   cleaned.
+- **`--keep` is about `--cache` only.** A cache that `--dev` cleans (`uv`, `pip`,
+  `pipenv`, `pypoetry`, `deno`, `ccache`, `yarn`) is already left alone by `--cache`,
+  and `--keep` doesn't stop `--dev` from cleaning it. To keep it from `--dev`, leave
+  the tool out with `--skip` ([below](#leaving-something-out)); `--doctor` names the
+  `--skip` to use.
 - Run oxiclean as yourself (see [Good to know](#good-to-know)). `sudo` usually starts
   it with an environment of its own, without your `OXICLEAN_KEEP`.
+
+### Leaving something out
+
+`--skip` takes names, separated by commas, and leaves them out of a run. With `--all`
+the names are its operations: `cache`, `packages`, `orphans`, `aur`, `flatpak`, `snap`,
+`journal`, `trash` and `coredumps`. With `--dev` they are its tools: `npm`, `yarn`,
+`bun`, `pnpm`, `deno`, `pip`, `uv`, `pipenv`, `poetry`, `conda`, `ccache`, `nuget`,
+`cargo`, `go`, `gem`, `composer`, `gradle` and `maven`. A tool is left out whole, before
+anything of it is looked at: `yarn` is both of yarn's caches, `cargo` all four of
+cargo's.
+
+```bash
+oxiclean --all --skip aur,journal      # everything but those two
+oxiclean --dev --skip cargo,go         # dev caches, but not these
+oxiclean --all --dev --skip trash,uv   # names of both kinds in one run
+export OXICLEAN_SKIP=aur,uv            # for every run (~/.bashrc, ~/.zshenv)
+```
+
+The flag and the variable add up, and both only take something out of a run. A run says
+what the variable left out (`Skipping: aur, uv (OXICLEAN_SKIP)`), and `oxiclean --doctor`
+lists each name of the variable and what it comes to.
+
+- **On the command line a name has to suit the run.** `--skip uv` without `--dev`, or
+  `--skip cache` without `--all`, would do nothing, so it is an error (status 2). The
+  variable is for every run, so there such a name is passed over: `OXICLEAN_SKIP=aur,uv`
+  leaves `aur` out of `--all` and `uv` out of `--dev`, and each run takes the names it
+  can use.
+- **A name that nothing is called stops the run**, wherever it was written, with status 2
+  and before anything is removed. Passing it over would leave in the run what it was
+  written to leave out. `--dev` and `--trim` are not names: `--all` never includes them.
+- **It takes things out of `--all` and `--dev`, and out of nothing you name yourself.**
+  `oxiclean --cache` cleans the cache whatever `OXICLEAN_SKIP` says, and a run that is
+  neither `--all` nor `--dev` doesn't read the variable.
+- If everything `--all` selects is left out, the run says so and ends with status 1.
+- `OXICLEAN_SKIP= oxiclean --all` (an empty value) overrides a list you exported, for
+  that one run.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `OXICLEAN_SKIP` | Names left out of `--all` and `--dev`, like `--skip` ([above](#leaving-something-out)) |
+| `OXICLEAN_KEEP` | Entries of `~/.cache` that `--cache` keeps, like `--keep` ([above](#keeping-something-in-the-cache)) |
+| `NO_COLOR=1` or `CLICOLOR=0` | No color, even in a terminal |
+| `CLICOLOR_FORCE=1` | Color in a pipe or a file as well; wins over `NO_COLOR` |
+
+Color is on in a terminal and off when the output goes anywhere else.
 
 ### Cleaning dev tool caches
 
@@ -336,9 +388,28 @@ A few things it explicitly *won't* do — the ones that bite people:
 
 Each of those is enforced by a test. [Full list and rationale →](DETAILS.md#what-it-spares-and-why)
 
+**One setup can't be seen from outside: environments that link into the cache.** uv
+installs packages as symlinks into its cache only when told to (`UV_LINK_MODE=symlink`,
+or `link-mode = "symlink"` in its settings), and clearing the cache then breaks those
+environments; with its default link modes they keep working. conda uses hard links where
+it can and symlinks where it can't (an environment on another file system than the
+package cache, or `always_softlink`), and its own documentation warns that
+`conda clean --packages`, which `conda clean --all` includes, doesn't check for packages
+installed with symlinks back to the package cache. If you have environments like that,
+leave the tools out: `--skip uv,conda`, or `export OXICLEAN_SKIP=uv,conda`.
+
 `--all` does *not* include `--dev` on purpose. Dev caches have very different
 tradeoffs (some trigger gigabyte-scale re-downloads) and should be an explicit
 choice.
+
+`--deep` is one switch for the whole run, so `oxiclean --all --deep --dev` goes deep in
+the dev caches as well. To go deep on the system and keep `--dev` at its default, run the
+two one after the other. To go deep on the dev caches except for a few, leave those out:
+
+```bash
+oxiclean --all --deep && oxiclean --dev    # deep clean of the system, safe dev caches
+oxiclean --dev --deep --skip cargo,go      # deep clean of the dev caches, but not these two
+```
 
 ### What it finds on your machine
 
@@ -354,10 +425,11 @@ It lists the distribution and package manager oxiclean detected, whether it runs
 root or through `sudo` or `doas`, which of the programs a cleanup starts it can
 find and where, whether `--cache` would use your cache directory or refuse it, which
 environment variables that move a cache are set, and what each entry of
-`OXICLEAN_KEEP` comes to. Nothing is changed and no password is asked for. Paths below
-your home directory are shown as `~` and the variables are listed by name, so the
-output can go into a bug report. The entries of `OXICLEAN_KEEP` are shown as you wrote
-them, since a mistyped name is what that list is there to catch.
+`OXICLEAN_KEEP` and each name of `OXICLEAN_SKIP` comes to. Nothing is changed and no
+password is asked for. Paths below your home directory are shown as `~` and the
+variables are listed by name, so the output can go into a bug report. The entries of
+`OXICLEAN_KEEP` and the names of `OXICLEAN_SKIP` are shown as you wrote them, since a
+mistyped name is what those lists are there to catch.
 
 ### All flags
 
@@ -375,7 +447,7 @@ Options:
   -D, --dev                          Clean dev-tool caches (npm, cargo, pip, ...)
   -T, --trim                         TRIM SSD/NVMe filesystems (not in --all)
   -A, --all                          Run all cleanup operations (not --dev/--trim)
-      --skip <OPS>                   Skip operations when using --all (comma-separated)
+      --skip <NAMES>                 Leave out operations of --all or tools of --dev (comma-separated)
       --keep <NAMES>                 Keep entries of ~/.cache when cleaning it (names or paths, separated by ':')
   -d, --deep                         Enable aggressive/deep cleaning mode
   -y, --yes                          Skip all confirmation prompts

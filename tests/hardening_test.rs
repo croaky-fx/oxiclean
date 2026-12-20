@@ -651,6 +651,102 @@ fn test_a_machine_that_never_had_the_tool_hears_nothing_about_it() {
     sb.cleanup();
 }
 
+/// The name `--skip` knows the tool of a [`TOOL_OWNED`] cache by.
+fn skip_name(cache: &str) -> &str {
+    if cache == "go modules" {
+        "go"
+    } else {
+        cache
+    }
+}
+
+#[test]
+fn test_a_tool_that_is_left_out_is_not_talked_about_either() {
+    // The same caches as above, with their tool missing from the PATH: a word about
+    // the tool is what a run has to say when it is looked at, and it is not looked at.
+    for (name, _, location) in TOOL_OWNED {
+        let sb = Sandbox::new("tool_left_out");
+        let cache = sb.home.join(location);
+        fill_cache(&cache);
+        let uv = sb.home.join(".cache/uv");
+        fill_cache(&uv);
+        fake_uv(&sb, &uv, &WELL_BEHAVED);
+
+        let out = sb
+            .oxiclean(&["--dev", "--yes", "--deep", "--skip", skip_name(name)])
+            .output()
+            .unwrap();
+
+        assert!(out.status.success(), "{name}\n{}", report(&out));
+        assert_eq!(
+            entries(&cache),
+            1,
+            "{name}: the cache must be left alone\n{}",
+            report(&out)
+        );
+        assert!(
+            !text(&out.stdout).contains("found a cache"),
+            "{name}: a word about a tool that was left out\n{}",
+            report(&out)
+        );
+        assert_eq!(entries(&uv), 0, "the rest of the run still happens");
+        sb.cleanup();
+    }
+}
+
+#[test]
+fn test_a_tool_that_is_left_out_is_never_started() {
+    // Not even to ask it where its cache is, which pnpm and uv are asked.
+    let sb = Sandbox::new("tool_left_out_not_started");
+    let store = sb.home.join(".local/share/pnpm/store");
+    fill_cache(&store);
+    fake_cleaner(&sb, "pnpm", "store prune", &store, &WELL_BEHAVED);
+    let uv = sb.home.join(".cache/uv");
+    fill_cache(&uv);
+    fake_uv(&sb, &uv, &WELL_BEHAVED);
+
+    let out = sb
+        .oxiclean(&["--dev", "--yes", "--skip", "pnpm,uv"])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(
+        sb.calls(),
+        "",
+        "a tool that was left out was started\n{}",
+        report(&out)
+    );
+    assert_eq!(entries(&store), 1);
+    assert_eq!(entries(&uv), 1);
+    sb.cleanup();
+}
+
+#[test]
+fn test_the_variable_leaves_a_tool_out_of_dev_and_the_others_are_cleaned() {
+    let sb = Sandbox::new("tool_left_out_by_variable");
+    let uv = sb.home.join(".cache/uv");
+    fill_cache(&uv);
+    fake_uv(&sb, &uv, &WELL_BEHAVED);
+    let store = sb.home.join(".local/share/pnpm/store");
+    fill_cache(&store);
+    fake_cleaner(&sb, "pnpm", "store prune", &store, &WELL_BEHAVED);
+
+    let out = sb
+        .oxiclean(&["--dev", "--yes"])
+        .env("OXICLEAN_SKIP", "uv")
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(entries(&uv), 1, "uv was left out\n{}", report(&out));
+    assert_eq!(entries(&store), 0, "pnpm was not\n{}", report(&out));
+    let calls = sb.calls();
+    assert!(calls.contains("store prune"), "{calls}");
+    assert!(!calls.contains("cache"), "uv was started:\n{calls}");
+    sb.cleanup();
+}
+
 #[test]
 fn test_pnpm_prunes_its_store_when_it_is_there() {
     let sb = Sandbox::new("pnpm_present");

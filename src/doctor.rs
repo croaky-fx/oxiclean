@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use crate::clean::{self, CacheBase};
 use crate::detect::{self, DiskType, Distro, Privilege};
-use crate::{dev, keep, update, utils, SystemInfo};
+use crate::{dev, keep, skip, update, utils, SystemInfo};
 
 /// Everything the report says, found once. The text in it is already safe to
 /// paste (see [`tilde`]), and plain strings and flags keep what is shown
@@ -41,6 +41,7 @@ pub(crate) struct Facts {
     pub cache: Cache,
     pub moved_caches: Vec<String>,
     pub keep: Vec<KeepRow>,
+    pub skip: Vec<SkipRow>,
     pub path_left_out: Vec<String>,
     pub env_removed: Vec<String>,
 }
@@ -102,6 +103,15 @@ pub(crate) struct KeepRow {
     pub detail: String,
 }
 
+/// One name of `OXICLEAN_SKIP`, and what it comes to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SkipRow {
+    pub entry: String,
+    /// `operation`, `dev_tool` or `not_understood`.
+    pub status: &'static str,
+    pub detail: String,
+}
+
 /// How many entries of a long list the text names before it counts the rest.
 const NAMED: usize = 8;
 
@@ -158,6 +168,7 @@ pub(crate) fn gather(
         cache: cache_state(&tidy, &tidy_path),
         moved_caches: moved_caches(&|name| std::env::var_os(name)),
         keep: keep_from_env(&tidy),
+        skip: skip_from_env(&tidy),
         path_left_out: path_left_out.iter().map(|p| tidy_path(p)).collect(),
         env_removed: env_removed
             .iter()
@@ -335,29 +346,33 @@ fn keep_rows(
             ),
             Some(dir) => {
                 let held = entry.held(&bases, home);
-                match (&held, held.entry()) {
-                    (_, Some(name)) if clean::is_left_to_dev(name) => (
+                let name = held.entry();
+                match (&held, name, name.and_then(clean::left_to_dev)) {
+                    (_, Some(name), Some(tool)) => (
                         "left_to_dev",
-                        format!("--cache leaves {name} alone anyway, and --dev still cleans it"),
+                        format!(
+                            "--cache leaves {name} alone anyway, and --dev still cleans it; \
+                             --skip {tool} stops that"
+                        ),
                     ),
-                    (_, Some(name)) if clean::is_spared_anyway(name) => {
+                    (_, Some(name), _) if clean::is_spared_anyway(name) => {
                         ("kept_anyway", format!("--cache never removes {name}"))
                     }
-                    (_, Some(name)) if !exists(&dir.join(name)) => {
+                    (_, Some(name), _) if !exists(&dir.join(name)) => {
                         ("not_there", format!("no {name} in the cache directory"))
                     }
                     // A place inside an entry: what `--cache` removes is the
                     // entry, so it is all of it that stays.
-                    (keep::Held::Within(name), _) => (
+                    (keep::Held::Within(name), _, _) => (
                         "kept",
                         format!("keeps all of {name}: --cache keeps or removes a whole entry"),
                     ),
-                    (_, Some(_)) => ("kept", "kept".to_string()),
-                    (keep::Held::Everything, None) => (
+                    (_, Some(_), _) => ("kept", "kept".to_string()),
+                    (keep::Held::Everything, None, _) => (
                         "whole_cache",
                         "the cache directory itself: nothing would be cleaned".to_string(),
                     ),
-                    (_, None) => (
+                    (_, None, _) => (
                         "outside_cache",
                         "not in the cache directory, which is all --cache cleans".to_string(),
                     ),
@@ -371,6 +386,44 @@ fn keep_rows(
         });
     }
     rows
+}
+
+/// What `OXICLEAN_SKIP` comes to. Every name is written out, because a mistyped
+/// one is what this is for.
+fn skip_from_env(tidy: &dyn Fn(&str) -> String) -> Vec<SkipRow> {
+    skip_for(utils::env_text(skip::ENV), tidy)
+}
+
+/// What the value of the variable (as [`utils::env_text`] reads it) comes to.
+/// It is shown as it is, and a name that nothing is called does not make the
+/// doctor fail: saying so is what it is there for.
+fn skip_for(value: Result<Option<String>, String>, tidy: &dyn Fn(&str) -> String) -> Vec<SkipRow> {
+    let Ok(value) = value else {
+        return vec![SkipRow {
+            entry: skip::ENV.to_string(),
+            status: "not_understood",
+            detail: "not valid UTF-8, so it was not read".to_string(),
+        }];
+    };
+    skip::List::parse(&[], value.as_deref())
+        .entries()
+        .iter()
+        .map(|entry| {
+            let (status, detail) = match skip::kind_of(&entry.name) {
+                Some(skip::Kind::Operation) => ("operation", "left out of --all"),
+                Some(skip::Kind::Tool) => ("dev_tool", "left out of --dev"),
+                None => (
+                    "not_understood",
+                    "not an operation of --all or a tool of --dev",
+                ),
+            };
+            SkipRow {
+                entry: tidy(&entry.name),
+                status,
+                detail: detail.to_string(),
+            }
+        })
+        .collect()
 }
 
 /// `text` with the home directory written as `~`, so that it can be pasted
@@ -570,6 +623,18 @@ pub(crate) fn text(f: &Facts) -> String {
     for entry in &f.keep {
         row(&mut out, "", &format!("{}: {}", entry.entry, entry.detail));
     }
+    row(
+        &mut out,
+        "Skip list",
+        &if f.skip.is_empty() {
+            format!("none set ({})", skip::ENV)
+        } else {
+            format!("set ({})", skip::ENV)
+        },
+    );
+    for entry in &f.skip {
+        row(&mut out, "", &format!("{}: {}", entry.entry, entry.detail));
+    }
 
     heading(&mut out, "Environment");
     let (path, variables) = if f.as_root {
@@ -652,6 +717,18 @@ pub(crate) fn json(f: &Facts, schema: u32) -> String {
             )
         })
         .collect();
+    let skip: Vec<String> = f
+        .skip
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"entry\":{},\"status\":{},\"detail\":{}}}",
+                s(&row.entry),
+                s(row.status),
+                s(&row.detail)
+            )
+        })
+        .collect();
 
     format!(
         "{{\"version\":{},\
@@ -660,7 +737,7 @@ pub(crate) fn json(f: &Facts, schema: u32) -> String {
          \"run\":{{\"as_root\":{},\"privilege\":{},\"executable\":{},\
          \"updates\":{{\"by\":{},\"instead\":{}}}}},\
          \"tools\":[{}],\
-         \"places\":{{\"home\":{},\"cache\":{{\"state\":{},\"detail\":{}}},\"moved_caches\":{},\"keep\":[{}]}},\
+         \"places\":{{\"home\":{},\"cache\":{{\"state\":{},\"detail\":{}}},\"moved_caches\":{},\"keep\":[{}],\"skip\":[{}]}},\
          \"root_environment\":{{\"path_entries_left_out\":{},\"variables_removed\":{}}},\
          \"schema\":{},\"status\":\"ok\",\"errors\":[]}}",
         s(&f.version),
@@ -683,6 +760,7 @@ pub(crate) fn json(f: &Facts, schema: u32) -> String {
         s(&f.cache.detail),
         list(&f.moved_caches),
         keep.join(","),
+        skip.join(","),
         list(&f.path_left_out),
         list(&f.env_removed),
         schema

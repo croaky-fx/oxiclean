@@ -596,9 +596,12 @@ pub(crate) fn is_spared_anyway(name: &str) -> bool {
     all_protected_dirs().contains(&name)
 }
 
-/// Whether that is because `--dev` is the one that cleans it.
-pub(crate) fn is_left_to_dev(name: &str) -> bool {
-    PROTECTED_DEV_DIRS.contains(&name)
+/// The tool of `--dev` that cleans the top-level entry `name`, if that is why
+/// `--cache` spares it, under the name that `--skip` knows the tool by.
+pub(crate) fn left_to_dev(name: &str) -> Option<&'static str> {
+    let dir = PROTECTED_DEV_DIRS.iter().find(|dir| **dir == name)?;
+    // Poetry keeps its cache in `pypoetry`; the other tools are named for theirs.
+    Some(if *dir == "pypoetry" { "poetry" } else { *dir })
 }
 
 /// Where the user's cache lives, and whether it may be emptied.

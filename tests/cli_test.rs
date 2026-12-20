@@ -879,7 +879,7 @@ fn test_the_doctor_says_what_each_entry_of_the_keep_list_comes_to() {
             "~/.cache/chromium/Default: keeps all of chromium: --cache keeps or removes a whole entry",
             "/etc: not in the cache directory, which is all --cache cleans",
             "huggingface: --cache never removes huggingface",
-            "uv: --cache leaves uv alone anyway, and --dev still cleans it",
+            "uv: --cache leaves uv alone anyway, and --dev still cleans it; --skip uv stops that",
         ],
         "{}",
         report(&out)
@@ -933,6 +933,389 @@ fn test_the_doctor_json_has_the_keep_list() {
     let out = home.run_ok(&["--doctor", "--json"]);
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["places"]["keep"], serde_json::json!([]));
+}
+
+// ── What a run leaves out: --skip and OXICLEAN_SKIP ──
+
+/// What `--all` does to the system itself, as `--skip` names it. With these left
+/// out, `--all` is the cache and the trash, and both stay in the home of a test.
+const SYSTEM_OPERATIONS: &str = "packages,orphans,aur,flatpak,snap,journal,coredumps";
+
+const EVERY_OPERATION: &str = "cache,packages,orphans,aur,flatpak,snap,journal,trash,coredumps";
+
+/// `args` run with `OXICLEAN_SKIP` set to `list`.
+fn run_with_skip(home: &Home, args: &[&str], list: &str) -> Output {
+    home.oxiclean(args)
+        .env("OXICLEAN_SKIP", list)
+        .output()
+        .unwrap()
+}
+
+/// The line that says what the variable left out.
+fn skipping(names: &str) -> String {
+    format!("Skipping: {} (OXICLEAN_SKIP)", names.replace(',', ", "))
+}
+
+#[test]
+fn test_the_variable_leaves_operations_out_of_all_and_the_run_says_so() {
+    let home = Home::lived_in("skip_variable");
+    let out = run_with_skip(&home, &["--all", "--yes"], SYSTEM_OPERATIONS);
+    succeeded(&out);
+    home.assert_removed(
+        &[
+            ".cache/mozilla/firefox/cache2/entry",
+            ".local/share/Trash/files/old.txt",
+        ],
+        &out,
+    );
+    home.assert_kept(&["Documents/thesis.txt"], &out);
+    assert!(
+        stdout(&out).contains(&skipping(SYSTEM_OPERATIONS)),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_the_flag_and_the_variable_add_up_and_only_the_variable_is_said() {
+    let home = Home::lived_in("skip_adds_up");
+    let out = run_with_skip(
+        &home,
+        &["--all", "--yes", "--skip", "cache,coredumps"],
+        "packages,orphans,aur,flatpak,snap,journal",
+    );
+    succeeded(&out);
+    home.assert_removed(&[".local/share/Trash/files/old.txt"], &out);
+    home.assert_kept(
+        &[
+            ".cache/mozilla/firefox/cache2/entry",
+            "Documents/thesis.txt",
+        ],
+        &out,
+    );
+    let said = stdout(&out);
+    assert!(
+        said.contains(&skipping("packages,orphans,aur,flatpak,snap,journal")),
+        "{}",
+        report(&out)
+    );
+    // What the command line left out is in the command line.
+    assert!(!said.contains("coredumps"), "{}", report(&out));
+}
+
+#[test]
+fn test_a_name_in_the_variable_that_does_not_suit_the_run_is_passed_over() {
+    // `uv` is a tool of --dev: --all has none to leave out, and says nothing of it.
+    let home = Home::lived_in("skip_passed_over");
+    let out = run_with_skip(
+        &home,
+        &["--all", "--yes"],
+        &format!("{SYSTEM_OPERATIONS},uv"),
+    );
+    succeeded(&out);
+    assert!(
+        stdout(&out).contains(&skipping(SYSTEM_OPERATIONS)),
+        "{}",
+        report(&out)
+    );
+
+    // `cache` is an operation: --dev has none to leave out.
+    let home = Home::new("skip_passed_over_dev");
+    home.put(".npm/_cacache/content-v2/sha512/ab/cd");
+    let out = run_with_skip(&home, &["--dev", "--yes"], "cache,uv");
+    succeeded(&out);
+    home.assert_removed(&[".npm/_cacache/content-v2/sha512/ab/cd"], &out);
+    assert!(stdout(&out).contains(&skipping("uv")), "{}", report(&out));
+}
+
+#[test]
+fn test_what_the_variable_says_is_said_to_people_and_not_to_machines_or_quiet_runs() {
+    let home = Home::lived_in("skip_said");
+    for flag in ["--quiet", "--json"] {
+        let out = run_with_skip(&home, &["--all", "--dry-run", flag], SYSTEM_OPERATIONS);
+        succeeded(&out);
+        assert!(
+            !stdout(&out).contains("Skipping:"),
+            "{flag}\n{}",
+            report(&out)
+        );
+    }
+}
+
+#[test]
+fn test_a_name_that_no_run_knows_stops_the_run_before_anything_is_removed() {
+    let home = Home::lived_in("skip_unknown_name");
+    home.put(".npm/_cacache/content-v2/sha512/ab/cd");
+    let before = home.snapshot();
+
+    // Dry runs for `--all`, which looks at the whole system if it is let in.
+    for args in [["--all", "--dry-run"], ["--dev", "--yes"]] {
+        let out = run_with_skip(&home, &args, "aur,pacakges");
+        assert_eq!(out.status.code(), Some(2), "{args:?}\n{}", report(&out));
+        assert!(
+            stdout(&out).contains("OXICLEAN_SKIP: unknown name 'pacakges'. For --all: "),
+            "{args:?}\n{}",
+            report(&out)
+        );
+        assert_eq!(before, home.snapshot(), "{args:?}");
+    }
+
+    // A run that has nothing to leave out of does not look at the variable.
+    let out = run_with_skip(&home, &["--cache", "--dry-run"], "pacakges");
+    succeeded(&out);
+
+    // The flag is named as the flag, and `--json` gets one document.
+    let out = home.run(&["--all", "--dry-run", "--json", "--skip", "pacakges"]);
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(doc["status"], "error", "{}", report(&out));
+    assert!(
+        doc["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("--skip: unknown name 'pacakges'. "),
+        "{}",
+        report(&out)
+    );
+
+    // A value that is not text is no list at all.
+    let mut command = home.oxiclean(&["--all", "--dry-run"]);
+    command.env("OXICLEAN_SKIP", OsStr::from_bytes(b"aur,\xff"));
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", report(&out));
+    assert!(
+        stdout(&out).contains("OXICLEAN_SKIP is not valid UTF-8"),
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+}
+
+#[test]
+fn test_a_name_of_the_flag_has_to_suit_the_run() {
+    let home = Home::lived_in("skip_flag_suits");
+    for (args, said) in [
+        (
+            ["--cache", "--skip", "packages", "--dry-run"],
+            "--skip packages only works together with --all",
+        ),
+        (
+            ["--all", "--skip", "uv", "--dry-run"],
+            "--skip uv only works together with --dev",
+        ),
+        (
+            ["--dev", "--skip", "cache", "--dry-run"],
+            "--skip cache only works together with --all",
+        ),
+        (
+            ["--all", "--skip", "dev", "--dry-run"],
+            "--skip: unknown name 'dev'. For --all: ",
+        ),
+        (
+            ["--all", "--skip", "trim", "--dry-run"],
+            "--skip: unknown name 'trim'. For --all: ",
+        ),
+    ] {
+        let out = home.run(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}\n{}", report(&out));
+        assert!(stdout(&out).contains(said), "{args:?}\n{}", report(&out));
+    }
+}
+
+#[test]
+fn test_when_all_is_left_out_there_is_nothing_left_to_do() {
+    let home = Home::lived_in("skip_everything");
+    let before = home.snapshot();
+
+    let out = run_with_skip(&home, &["--all", "--dry-run"], EVERY_OPERATION);
+    assert_eq!(out.status.code(), Some(1), "{}", report(&out));
+    assert!(
+        stdout(&out).contains(
+            "Nothing left to do: everything that --all selects is left out by --skip or OXICLEAN_SKIP."
+        ),
+        "{}",
+        report(&out)
+    );
+
+    // By the flag too, and `--json` gets one document.
+    let out = home.run(&["--all", "--dry-run", "--json", "--skip", EVERY_OPERATION]);
+    assert_eq!(out.status.code(), Some(1), "{}", report(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(doc["status"], "error", "{}", report(&out));
+    assert_eq!(
+        doc["error"],
+        "nothing left to do: everything that --all selects is left out by --skip or OXICLEAN_SKIP",
+        "{}",
+        report(&out)
+    );
+    assert_eq!(before, home.snapshot());
+}
+
+#[test]
+fn test_a_dev_run_leaves_out_the_tools_it_is_told_to() {
+    let home = Home::new("dev_skip");
+    let cargo = [
+        ".cargo/registry/src/index.crates.io-1/foo-1.0/lib.rs",
+        ".cargo/git/checkouts/repo-1/abc1234/lib.rs",
+    ];
+    let pip = [".cache/pip/http/a"];
+    let yarn = [".cache/yarn/v6/npm-left-pad"];
+    let bun = [".bun/install/cache/left-pad"];
+    let npm = [".npm/_cacache/content-v2/sha512/ab/cd"];
+    for rel in cargo
+        .iter()
+        .chain(&pip)
+        .chain(&yarn)
+        .chain(&bun)
+        .chain(&npm)
+    {
+        home.put(rel);
+    }
+
+    // A dry run does not list them, and the variable's are said.
+    let out = run_with_skip(
+        &home,
+        &["--dev", "--dry-run", "--skip", "cargo,pip,yarn"],
+        "bun",
+    );
+    succeeded(&out);
+    let said = stdout(&out);
+    assert!(said.contains("\u{2022} npm"), "{}", report(&out));
+    for name in ["cargo", "pip", "yarn", "bun"] {
+        assert!(
+            !said.contains(&format!("\u{2022} {name}")),
+            "{name}\n{}",
+            report(&out)
+        );
+    }
+    assert!(said.contains(&skipping("bun")), "{}", report(&out));
+
+    // The flag, with a use for each name or several in one, and the variable.
+    let out = run_with_skip(
+        &home,
+        &["--dev", "--yes", "--skip", "cargo", "--skip", "pip,yarn"],
+        "bun",
+    );
+    succeeded(&out);
+    for kept in [&cargo[..], &pip, &yarn, &bun] {
+        home.assert_kept(kept, &out);
+    }
+    home.assert_removed(&npm, &out);
+}
+
+#[test]
+fn test_deep_does_not_bring_back_what_was_left_out_of_dev() {
+    let home = Home::new("dev_skip_deep");
+    // All the caches of cargo and of yarn, and one that is not left out.
+    let cargo = [
+        ".cargo/registry/src/index.crates.io-1/foo-1.0/lib.rs",
+        ".cargo/registry/cache/index.crates.io-1/foo-1.0.crate",
+        ".cargo/git/checkouts/repo-1/abc1234/lib.rs",
+        ".cargo/git/db/repo-1/HEAD",
+    ];
+    let yarn = [
+        ".cache/yarn/v6/npm-left-pad",
+        ".yarn/berry/cache/left-pad.zip",
+    ];
+    let gradle = [".gradle/caches/modules-2/files-2.1/a.jar"];
+    for rel in cargo.iter().chain(&yarn).chain(&gradle) {
+        home.put(rel);
+    }
+
+    let out = home.run_ok(&["--dev", "--yes", "--deep", "--skip", "cargo,yarn"]);
+    home.assert_kept(&cargo, &out);
+    home.assert_kept(&yarn, &out);
+    home.assert_removed(&gradle, &out);
+}
+
+#[test]
+fn test_the_doctor_says_what_each_name_of_the_skip_list_comes_to() {
+    let home = home_with_cache("doctor_skip");
+    let before = home.snapshot();
+
+    let out = run_with_skip(&home, &["--doctor"], "aur, uv,pacakges,trim");
+    succeeded(&out);
+    assert_eq!(before, home.snapshot());
+    let said = stdout(&out);
+    assert_eq!(
+        doctor_row(&said, "Skip list"),
+        Some("set (OXICLEAN_SKIP)"),
+        "{}",
+        report(&out)
+    );
+    let more = format!("  {:<15} ", "");
+    let lines: Vec<&str> = said
+        .lines()
+        .skip_while(|line| !line.starts_with("  Skip list"))
+        .skip(1)
+        .take_while(|line| line.starts_with(&more))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "aur: left out of --all",
+            "uv: left out of --dev",
+            "pacakges: not an operation of --all or a tool of --dev",
+            "trim: not an operation of --all or a tool of --dev",
+        ],
+        "{}",
+        report(&out)
+    );
+
+    // Not set, empty, and not text.
+    let out = home.run_ok(&["--doctor"]);
+    assert_eq!(
+        doctor_row(&stdout(&out), "Skip list"),
+        Some("none set (OXICLEAN_SKIP)"),
+        "{}",
+        report(&out)
+    );
+    let out = run_with_skip(&home, &["--doctor"], "");
+    succeeded(&out);
+    assert_eq!(
+        doctor_row(&stdout(&out), "Skip list"),
+        Some("none set (OXICLEAN_SKIP)"),
+        "{}",
+        report(&out)
+    );
+    let mut command = home.oxiclean(&["--doctor"]);
+    command.env("OXICLEAN_SKIP", OsStr::from_bytes(b"\xff"));
+    let out = command.output().unwrap();
+    succeeded(&out);
+    assert!(
+        stdout(&out).contains("OXICLEAN_SKIP: not valid UTF-8, so it was not read"),
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_the_doctor_json_has_the_skip_list() {
+    let home = Home::new("doctor_skip_json");
+    let out = run_with_skip(&home, &["--doctor", "--json"], "aur,uv,pacakges");
+    succeeded(&out);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not one JSON document ({e})\n{}", report(&out)));
+    assert_eq!(
+        doc["places"]["skip"],
+        serde_json::json!([
+            {"entry": "aur", "status": "operation", "detail": "left out of --all"},
+            {"entry": "uv", "status": "dev_tool", "detail": "left out of --dev"},
+            {
+                "entry": "pacakges",
+                "status": "not_understood",
+                "detail": "not an operation of --all or a tool of --dev"
+            },
+        ]),
+        "{}",
+        report(&out)
+    );
+    let out = home.run_ok(&["--doctor", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["places"]["skip"], serde_json::json!([]));
 }
 
 // ── What a dry run of --cache names ──

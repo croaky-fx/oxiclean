@@ -619,15 +619,14 @@ fn test_a_link_in_the_deno_directory_is_not_followed() {
 
 // ── what waits for --deep ───────────────────────────
 
-/// `scan_all` reads the machine it runs on, so what it files under `--deep` is
-/// checked in its source. A cache that builds read their dependencies from, or
+/// The scans read the machine they run on, so what they file under `--deep` is
+/// checked in the source. A cache that builds read their dependencies from, or
 /// that holds work that took long to do, is not emptied by a plain `--dev`.
 #[test]
 fn test_what_builds_read_from_or_took_work_to_make_waits_for_deep() {
-    let source = include_str!("../dev.rs");
-    let start = source.find("pub fn scan_all()").expect("scan_all is there");
-    let body = &source[start..];
-    let body = &body[..body.find("\n}\n").expect("scan_all ends")];
+    // The source without its white space, so that how it is laid out does not
+    // matter to what is looked for.
+    let source: String = include_str!("../dev.rs").split_whitespace().collect();
 
     for name in [
         "yarn (berry)",
@@ -638,23 +637,38 @@ fn test_what_builds_read_from_or_took_work_to_make_waits_for_deep() {
         "cargo registry/cache",
         "cargo git/db",
     ] {
-        let at = body
-            .find(&format!("\"{name}\""))
-            .unwrap_or_else(|| panic!("{name} is not in scan_all"));
+        let listed = format!("scan_redownload(\"{}\"", name.replace(' ', ""));
         assert!(
-            body[..at].trim_end().ends_with("scan_redownload("),
+            source.contains(&listed),
             "{name} has to be listed with scan_redownload, so that it waits for --deep"
         );
     }
     // `gem cleanup` is no directory, so it is listed by hand.
-    let gem = body
-        .find("name: \"ruby gems (old versions)\"")
-        .expect("gem is in scan_all");
     assert!(
-        body[gem..]
-            .lines()
-            .take(4)
-            .any(|line| line.trim() == "needs_redownload: true,"),
+        source.contains("name:\"rubygems(oldversions)\",size:0,needs_redownload:true,"),
         "old gem versions have to wait for --deep"
     );
+}
+
+// ── leaving a tool out ──────────────────────────────
+
+#[test]
+fn test_a_tool_that_is_left_out_is_not_looked_at() {
+    // Every tool is left out, so no scan runs and nothing of this machine is read.
+    let all: Vec<&str> = tool_names().collect();
+    assert!(scan_all(&all).is_empty());
+}
+
+#[test]
+fn test_the_tools_are_known_by_the_names_the_help_gives_them() {
+    let names: Vec<&str> = tool_names().collect();
+    assert_eq!(
+        names,
+        [
+            "npm", "yarn", "bun", "pnpm", "deno", "pip", "uv", "pipenv", "poetry", "conda",
+            "ccache", "nuget", "cargo", "go", "gem", "composer", "gradle", "maven"
+        ]
+    );
+    assert!(names.iter().all(|name| is_tool(name)));
+    assert!(!is_tool("pypoetry") && !is_tool("") && !is_tool("Cargo"));
 }

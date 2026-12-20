@@ -5,11 +5,46 @@ fn parse(args: &[&str]) -> Cli {
     Cli::parse_from(args)
 }
 
+/// What a run with these options would do, with `OXICLEAN_SKIP` not set.
+fn resolve(cli: &Cli) -> Result<Ops, String> {
+    let list = skip_list(cli, &|_| Ok(None))?;
+    Ok(Ops::resolve(cli, &list))
+}
+
+/// The same with `OXICLEAN_SKIP` set to `env` (not set when it is `None`), and the
+/// names that it made.
+fn skipped(args: &[&str], env: Option<&str>) -> Result<(Ops, skip::List), String> {
+    let cli = parse(args);
+    let list = skip_list(&cli, &|name| {
+        assert_eq!(name, skip::ENV);
+        Ok(env.map(str::to_string))
+    })?;
+    Ok((Ops::resolve(&cli, &list), list))
+}
+
+/// Whether `ops` has the operation `name`.
+fn runs(ops: &Ops, name: &str) -> bool {
+    match name {
+        "cache" => ops.cache,
+        "packages" => ops.packages,
+        "orphans" => ops.orphans,
+        "aur" => ops.aur,
+        "flatpak" => ops.flatpak,
+        "snap" => ops.snap,
+        "journal" => ops.journal,
+        "trash" => ops.trash,
+        "coredumps" => ops.coredumps,
+        "dev" => ops.dev,
+        "trim" => ops.trim,
+        _ => panic!("{name} is no operation"),
+    }
+}
+
 // ── The core safety invariant: --all must NEVER pull in --dev or --trim ──
 
 #[test]
 fn test_all_enables_system_ops_but_not_dev_or_trim() {
-    let ops = Ops::resolve(&parse(&["oxiclean", "--all"])).unwrap();
+    let ops = resolve(&parse(&["oxiclean", "--all"])).unwrap();
     // Everything --all is supposed to include:
     assert!(ops.cache && ops.packages && ops.orphans && ops.aur);
     assert!(ops.flatpak && ops.snap && ops.journal && ops.trash);
@@ -23,7 +58,7 @@ fn test_all_enables_system_ops_but_not_dev_or_trim() {
 
 #[test]
 fn test_dev_and_trim_are_opt_in() {
-    let ops = Ops::resolve(&parse(&["oxiclean", "--dev", "--trim"])).unwrap();
+    let ops = resolve(&parse(&["oxiclean", "--dev", "--trim"])).unwrap();
     assert!(ops.dev && ops.trim);
     // Nothing else got turned on.
     assert!(!ops.cache && !ops.packages && !ops.coredumps);
@@ -32,7 +67,7 @@ fn test_dev_and_trim_are_opt_in() {
 
 #[test]
 fn test_no_flags_is_empty() {
-    let ops = Ops::resolve(&parse(&["oxiclean"])).unwrap();
+    let ops = resolve(&parse(&["oxiclean"])).unwrap();
     assert!(!ops.any());
 }
 
@@ -120,7 +155,7 @@ fn test_what_asks_for_root_is_settled_operation_by_operation() {
 
 #[test]
 fn test_skip_subtracts_from_all() {
-    let ops = Ops::resolve(&parse(&["oxiclean", "--all", "--skip", "packages,journal"])).unwrap();
+    let ops = resolve(&parse(&["oxiclean", "--all", "--skip", "packages,journal"])).unwrap();
     // Skipped ones are off...
     assert!(!ops.packages, "packages must be skipped");
     assert!(!ops.journal, "journal must be skipped");
@@ -131,13 +166,13 @@ fn test_skip_subtracts_from_all() {
 #[test]
 fn test_skip_without_all_is_error() {
     // --skip on its own is a user mistake, not a silent no-op.
-    let err = Ops::resolve(&parse(&["oxiclean", "--cache", "--skip", "packages"]));
+    let err = resolve(&parse(&["oxiclean", "--cache", "--skip", "packages"]));
     assert!(err.is_err(), "--skip without --all must be rejected");
 }
 
 #[test]
 fn test_skip_unknown_name_is_error() {
-    let err = Ops::resolve(&parse(&["oxiclean", "--all", "--skip", "pacakges"]));
+    let err = resolve(&parse(&["oxiclean", "--all", "--skip", "pacakges"]));
     assert!(err.is_err(), "a misspelled skip name must be rejected");
     // The message should list the valid names so the user can self-correct.
     assert!(err.unwrap_err().contains("packages"));
@@ -147,17 +182,188 @@ fn test_skip_unknown_name_is_error() {
 fn test_skip_cannot_disable_dev_or_trim() {
     // dev/trim aren't part of --all, so they aren't valid skip names — a
     // user trying to skip them gets a clear error rather than a no-op.
-    assert!(Ops::resolve(&parse(&["oxiclean", "--all", "--skip", "dev"])).is_err());
-    assert!(Ops::resolve(&parse(&["oxiclean", "--all", "--skip", "trim"])).is_err());
+    assert!(resolve(&parse(&["oxiclean", "--all", "--skip", "dev"])).is_err());
+    assert!(resolve(&parse(&["oxiclean", "--all", "--skip", "trim"])).is_err());
+}
+
+#[test]
+fn test_each_operation_that_all_selects_can_be_left_out_alone() {
+    for name in skip::OPERATIONS {
+        let ops = resolve(&parse(&["oxiclean", "--all", "--skip", name])).unwrap();
+        for (other, _) in each_alone() {
+            let expected = other != name && skip::OPERATIONS.contains(&other);
+            assert_eq!(runs(&ops, other), expected, "--all --skip {name}: {other}");
+        }
+    }
+}
+
+#[test]
+fn test_the_names_of_skip_are_the_operations_of_all() {
+    let operations: Vec<&str> = each_alone()
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| !["dev", "trim"].contains(name))
+        .collect();
+    assert_eq!(operations, skip::OPERATIONS);
+}
+
+#[test]
+fn test_everything_that_all_selects_can_be_left_out() {
+    let every = skip::OPERATIONS.join(",");
+    let ops = resolve(&parse(&["oxiclean", "--all", "--skip", &every])).unwrap();
+    assert!(!ops.any());
+    // What is asked for beside --all is still there.
+    let ops = resolve(&parse(&["oxiclean", "--all", "--dev", "--skip", &every])).unwrap();
+    assert!(ops.dev && !ops.cache);
+}
+
+#[test]
+fn test_skip_takes_the_tools_of_dev_too() {
+    let cli = parse(&["oxiclean", "--dev", "--skip", "uv,cargo"]);
+    let list = skip_list(&cli, &|_| Ok(None)).unwrap();
+    assert_eq!(list.tools(), ["uv", "cargo"]);
+    let ops = Ops::resolve(&cli, &list);
+    assert!(ops.dev && !ops.cache);
+}
+
+#[test]
+fn test_a_name_of_skip_has_to_suit_the_run() {
+    let why = resolve(&parse(&["oxiclean", "--all", "--skip", "uv"])).unwrap_err();
+    assert_eq!(why, "--skip uv only works together with --dev");
+    let why = resolve(&parse(&["oxiclean", "--dev", "--skip", "cache"])).unwrap_err();
+    assert_eq!(why, "--skip cache only works together with --all");
+    // Both flags: names of both kinds.
+    let (ops, list) = skipped(&["oxiclean", "--all", "--dev", "--skip", "cache,uv"], None).unwrap();
+    assert!(ops.dev && ops.packages && !ops.cache);
+    assert_eq!(list.tools(), ["uv"]);
+}
+
+#[test]
+fn test_skip_takes_a_name_for_each_use_and_commas_and_spaces_between_names() {
+    let cli = parse(&[
+        "oxiclean",
+        "--all",
+        "--skip",
+        "aur",
+        "--skip=snap,trash",
+        "--skip",
+        "journal flatpak",
+    ]);
+    assert_eq!(cli.skip, ["aur", "snap", "trash", "journal flatpak"]);
+    let ops = resolve(&cli).unwrap();
+    assert!(!ops.aur && !ops.snap && !ops.trash && !ops.journal && !ops.flatpak);
+    assert!(ops.cache && ops.packages && ops.orphans && ops.coredumps);
+}
+
+#[test]
+fn test_an_empty_skip_leaves_nothing_out() {
+    let plain = resolve(&parse(&["oxiclean", "--all"])).unwrap();
+    assert_eq!(
+        resolve(&parse(&["oxiclean", "--all", "--skip", ""])).unwrap(),
+        plain
+    );
+}
+
+#[test]
+fn test_the_help_of_skip_names_every_name_it_takes() {
+    let command = Cli::command();
+    let arg = command
+        .get_arguments()
+        .find(|arg| arg.get_id() == "skip")
+        .expect("--skip is there");
+    let help = arg.get_help().expect("--skip has help").to_string();
+    let after_all = help
+        .split_once("With --all:")
+        .expect("it names the operations")
+        .1;
+    let (for_all, after_dev) = after_all.split_once("With --dev:").expect("and the tools");
+    let for_dev = after_dev
+        .split_once(". Added")
+        .expect("and says how it adds up")
+        .0;
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(words(for_all), skip::OPERATIONS);
+    assert_eq!(words(for_dev), dev::tool_names().collect::<Vec<_>>());
+    assert!(help.contains(skip::ENV), "{help}");
+}
+
+// ── What a run leaves out: OXICLEAN_SKIP ──
+
+#[test]
+fn test_the_variable_is_added_to_the_flag() {
+    let (ops, list) =
+        skipped(&["oxiclean", "--all", "--skip", "aur"], Some("journal, uv")).unwrap();
+    assert!(!ops.aur && !ops.journal);
+    assert!(ops.cache && ops.packages && ops.trash);
+    assert!(
+        !ops.dev,
+        "a name in the variable never turns an operation on"
+    );
+    // `uv` is no concern of a run without --dev: it is on the list and no more.
+    assert_eq!(list.left_out_by_the_variable(true, false), ["journal"]);
+}
+
+#[test]
+fn test_the_variable_leaves_things_out_of_all_and_of_dev_and_of_nothing_else() {
+    // --dev: the names of operations are passed over, and the tools are not.
+    let (ops, list) = skipped(&["oxiclean", "--dev"], Some("cache,uv")).unwrap();
+    assert!(ops.dev && !ops.cache);
+    assert_eq!(list.tools(), ["uv"]);
+    // Without --all there is nothing for the variable to take an operation from.
+    let (ops, _) = skipped(&["oxiclean", "--cache", "--dev"], Some("cache")).unwrap();
+    assert!(ops.cache && ops.dev);
+}
+
+#[test]
+fn test_a_run_that_has_nothing_to_leave_out_of_does_not_read_the_variable() {
+    for args in [
+        &["oxiclean", "--cache"][..],
+        &["oxiclean", "--packages", "--trash"][..],
+        &["oxiclean", "--trim"][..],
+    ] {
+        // Not the value, and not that it could be read: it is none of the run's business.
+        let list = skip_list(&parse(args), &|_| panic!("the variable was read"));
+        assert_eq!(list, Ok(skip::List::default()), "{args:?}");
+    }
+}
+
+#[test]
+fn test_a_variable_that_cannot_be_read_or_understood_stops_a_run_that_could_use_it() {
+    for args in [&["oxiclean", "--all"][..], &["oxiclean", "--dev"][..]] {
+        let cli = parse(args);
+        let why = skip_list(&cli, &|_| Err("OXICLEAN_SKIP is not valid UTF-8".into()));
+        assert_eq!(
+            why,
+            Err("OXICLEAN_SKIP is not valid UTF-8".to_string()),
+            "{args:?}"
+        );
+        let why = skipped(args, Some("pacakges")).unwrap_err();
+        assert!(
+            why.starts_with("OXICLEAN_SKIP: unknown name 'pacakges'. "),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn test_an_empty_variable_leaves_nothing_out() {
+    let (ops, list) = skipped(&["oxiclean", "--all"], Some("")).unwrap();
+    assert_eq!(ops, resolve(&parse(&["oxiclean", "--all"])).unwrap());
+    assert!(list.entries().is_empty());
 }
 
 #[test]
 fn test_needs_sudo_reflects_selection() {
     // A user-level-only selection needs no privileges...
-    let ops = Ops::resolve(&parse(&["oxiclean", "--cache", "--trash"])).unwrap();
+    let ops = resolve(&parse(&["oxiclean", "--cache", "--trash"])).unwrap();
     assert!(!ops.needs_sudo());
     // ...but coredumps (root-owned dirs) does.
-    let ops = Ops::resolve(&parse(&["oxiclean", "--coredumps"])).unwrap();
+    let ops = resolve(&parse(&["oxiclean", "--coredumps"])).unwrap();
     assert!(ops.needs_sudo());
 }
 
@@ -439,7 +645,7 @@ fn test_a_run_fails_exactly_when_something_was_reported() {
 /// is `None`).
 fn kept(args: &[&str], env: Option<&str>) -> Result<keep::List, String> {
     let cli = parse(args);
-    let ops = Ops::resolve(&cli).expect("these options go together");
+    let ops = resolve(&cli).expect("these options go together");
     keep_list(&cli, &ops, &|name| {
         assert_eq!(name, keep::ENV);
         Ok(env.map(str::to_string))
@@ -517,7 +723,7 @@ fn test_the_flag_where_the_cache_is_not_cleaned_is_a_mistake() {
     .unwrap_err();
     assert_eq!(
         why,
-        "--keep has nothing to keep: --skip cache leaves the cache alone"
+        "--keep has nothing to keep: --skip cache or OXICLEAN_SKIP leaves the cache alone"
     );
 }
 
@@ -526,7 +732,7 @@ fn test_the_variable_is_nothing_to_a_run_that_does_not_clean_the_cache() {
     // Not even one that cannot be read, or that has an entry that cannot be used.
     for args in [&["oxiclean", "--packages"][..], &["oxiclean", "--dev"][..]] {
         let cli = parse(args);
-        let ops = Ops::resolve(&cli).unwrap();
+        let ops = resolve(&cli).unwrap();
         let list = keep_list(&cli, &ops, &|_| {
             Err("OXICLEAN_KEEP is not valid UTF-8".into())
         });
@@ -550,7 +756,7 @@ fn test_an_entry_that_cannot_be_used_stops_a_run_that_cleans_the_cache() {
 #[test]
 fn test_a_variable_that_cannot_be_read_stops_a_run_that_cleans_the_cache() {
     let cli = parse(&["oxiclean", "--cache"]);
-    let ops = Ops::resolve(&cli).unwrap();
+    let ops = resolve(&cli).unwrap();
     let why = keep_list(&cli, &ops, &|_| {
         Err("OXICLEAN_KEEP is not valid UTF-8".into())
     });
