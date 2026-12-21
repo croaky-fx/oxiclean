@@ -653,7 +653,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-533 unit tests, 35 tests of the command line (`tests/cli_test.rs`) and 76 that run
+605 unit tests, 62 tests of the command line (`tests/cli_test.rs`) and 81 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:
