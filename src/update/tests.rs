@@ -1518,6 +1518,8 @@ fn serve(mut stream: TcpStream, routes: &[(&'static str, Reply)], stop: &AtomicB
     let mut chunk = [0u8; 1024];
     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
         match stream.read(&mut chunk) {
+            // A signal that cut the read short is not the client going away.
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Ok(0) | Err(_) => return,
             Ok(n) => request.extend_from_slice(&chunk[..n]),
         }

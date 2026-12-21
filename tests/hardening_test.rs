@@ -1538,6 +1538,10 @@ impl FakeProxy {
                             let mut buf = [0u8; 1024];
                             while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16384 {
                                 match conn.read(&mut buf) {
+                                    // A signal that cut the read short is not the client going away.
+                                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                                        continue
+                                    }
                                     Ok(0) | Err(_) => break,
                                     Ok(n) => head.extend_from_slice(&buf[..n]),
                                 }
