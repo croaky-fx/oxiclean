@@ -46,6 +46,9 @@
   includes `location_data`, where Deno keeps the localStorage and the default KV
   database of the scripts you ran, and no download brings those back. `--dev` now
   empties only `deps`, `gen` and `npm`, and does not run `deno clean`.
+- **`--update` goes on when it is stopped and continued.** Pressing Ctrl-Z while it
+  waited for GitHub's answer, and then `fg`, ended it with "Interrupted system call".
+  The new version of the HTTP library reads on, until the time limit is up.
 
 ## [1.10.0] - 2026-12-13
 

@@ -379,7 +379,8 @@ already escapes its strings.
   request, and a cap on the bytes kept for each reply: the API 1 MiB, the checksum
   list 64 KiB, the signature 4 KiB, the what's-new text 16 KiB, the binary 64 MiB.
   ureq's default features are off (rustls only), so a reply can neither be inflated
-  past its cap nor set cookies.
+  past its cap nor set cookies. A request that a signal interrupts (Ctrl-Z, then
+  `fg`) carries on, within the same deadline.
 - **Nothing an unprivileged process could change is trusted.** The download stays
   in memory. Files we write are created exclusively (`O_EXCL`), in a private 0700
   directory or beside the target. When the target's directory is not writable, the
