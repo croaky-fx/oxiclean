@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-22
+
+### Highlights
+- New: `--keep` and `OXICLEAN_KEEP` name what `--cache` leaves in `~/.cache`, by
+  name or by path. `--doctor` lists them.
+- New: `--skip` takes the tools of `--dev` as well (`--dev --skip cargo,go`),
+  and `OXICLEAN_SKIP` keeps a list of names for every run. `--doctor` shows it.
+- `--dev` no longer removes what your Deno scripts store (localStorage and the
+  default KV database).
+- `--dev` leaves five more caches to `--deep`: Yarn Berry's global cache,
+  Gradle's `caches/`, NuGet's global packages, ccache and old gem versions.
+- `--update` goes on when you stop it with Ctrl-Z and continue it with `fg`,
+  instead of failing with "Interrupted system call".
+
 ### Added
 - **`--keep` and `OXICLEAN_KEEP` name what `--cache` leaves in `~/.cache`.** Entries
   are names in the cache directory or paths, separated by `:`, and the flag and the

@@ -19,7 +19,7 @@ OxiClean figures out what distro you're on and does the right thing. That's basi
 ```
 $ oxiclean -A -y
 
-    ⚡ Oxi Clean  v1.10.0
+    ⚡ Oxi Clean  v1.11.0
     Fast Cross-Distribution Linux System Cleaner
     ──────────────────────────────────────────────
 
