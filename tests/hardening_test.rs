@@ -999,6 +999,40 @@ fn test_xdg_cache_home_naming_a_parent_or_a_settings_dir_is_refused() {
 }
 
 #[test]
+fn test_xdg_cache_home_inside_a_place_for_secrets_is_refused() {
+    let sb = Sandbox::new("xdg_secrets");
+    for relative in [
+        ".ssh",
+        ".gnupg",
+        ".password-store",
+        ".local/share/keyrings",
+        ".aws",
+        ".kube",
+    ] {
+        let below = sb.home.join(relative).join("cache");
+        fill_cache(&below.join("junk"));
+
+        let out = sb
+            .oxiclean(&["--cache", "--yes"])
+            .env("XDG_CACHE_HOME", &below)
+            .output()
+            .unwrap();
+
+        assert!(
+            below.join("junk/data/blob").exists(),
+            "{relative}\n{}",
+            report(&out)
+        );
+        assert!(
+            text(&out.stdout).contains(&format!("it is inside ~/{relative}")),
+            "{relative}\n{}",
+            report(&out)
+        );
+    }
+    sb.cleanup();
+}
+
+#[test]
 fn test_relative_xdg_cache_home_is_ignored_not_read_against_the_cwd() {
     let sb = Sandbox::new("xdg_relative");
     let cwd = sb.root.join("cwd");

@@ -513,7 +513,7 @@ image swaps, not the package manager — while user-level cleanup still runs.
 
 **Privileged commands are resolved to absolute system paths**, never through `$PATH` — a binary you didn't install can't be run as root through this tool. See [DETAILS.md](DETAILS.md#security).
 
-**It checks where it deletes.** Anything mounted inside a directory it empties (a bind mount, a network share, a container volume) is kept, and it says so. A cache directory taken from an environment variable (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `GOPATH`…) must be a plain directory that is yours and nobody else's: your home directory, system directories and the places your settings and data live are refused, and nothing is cleaned in their place.
+**It checks where it deletes.** Anything mounted inside a directory it empties (a bind mount, a network share, a container volume) is kept, and it says so. A cache directory taken from an environment variable (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `GOPATH`…) must be a plain directory that is yours and nobody else's: your home directory, system directories and the places your settings and data live are refused, and so is anything inside the folders that hold keys and credentials (`~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.local/share/keyrings`, `~/.aws`, `~/.kube`). Nothing is cleaned in their place.
 
 **HDD warning.** On a spinning root disk you'll get a heads-up that cleanup may take a while. Reading directory sizes across millions of small files (looking at you, `~/.cargo/registry`) is genuinely slow. Not a bug, just physics.
 

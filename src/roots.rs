@@ -94,8 +94,6 @@ const RESERVED_UNDER_HOME: &[(&str, &str)] = &[
     (".local", "where your local data lives"),
     (".local/share", "where your application data lives"),
     (".local/state", "where your application state lives"),
-    (".gnupg", "where your keys live"),
-    (".ssh", "where your keys live"),
     ("Desktop", "your Desktop folder"),
     ("Documents", "your Documents folder"),
     ("Downloads", "your Downloads folder"),
@@ -104,6 +102,18 @@ const RESERVED_UNDER_HOME: &[(&str, &str)] = &[
     ("Public", "your Public folder"),
     ("Templates", "your Templates folder"),
     ("Videos", "your Videos folder"),
+];
+
+/// Places under `$HOME` that hold keys, passwords and credentials. Unlike the
+/// places above, nothing inside one is a cache either, and neither is a
+/// directory that holds one: what is lost there cannot be downloaded again.
+const SECRETS_UNDER_HOME: &[(&str, &str)] = &[
+    (".ssh", "where your keys live"),
+    (".gnupg", "where your keys live"),
+    (".password-store", "where your passwords live"),
+    (".local/share/keyrings", "where your keyrings live"),
+    (".aws", "where your cloud credentials live"),
+    (".kube", "where your cluster credentials live"),
 ];
 
 /// Effective user and group of the process.
@@ -332,6 +342,18 @@ fn off_limits(ctx: &Context, home: Option<&Path>, root: &Path, source: Source) -
         for (relative, what) in RESERVED_UNDER_HOME {
             if real_or_lexical(&home.join(relative)) == root {
                 return Some(format!("it is {what}"));
+            }
+        }
+        for (relative, what) in SECRETS_UNDER_HOME {
+            let secret = real_or_lexical(&home.join(relative));
+            if root == secret {
+                return Some(format!("it is {what}"));
+            }
+            if root.starts_with(&secret) {
+                return Some(format!("it is inside ~/{relative}, {what}"));
+            }
+            if secret.starts_with(root) {
+                return Some(format!("it contains ~/{relative}, {what}"));
             }
         }
     }

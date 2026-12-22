@@ -193,6 +193,51 @@ fn settings_data_keys_and_personal_folders_are_off_limits() {
 }
 
 #[test]
+fn nothing_in_a_place_for_secrets_is_a_cache() {
+    let d = TestDir::new("secrets");
+    let home = mkdir(d.join("home"));
+    let c = context(Some(&home), Some(owner_of(&d)));
+    for (relative, what) in SECRETS_UNDER_HOME {
+        let dir = mkdir(home.join(relative));
+        let deep = mkdir(dir.join("a/cache"));
+        for source in ALL {
+            for root in [&dir, &deep] {
+                let reason = why(check(&c, root, source));
+                assert!(reason.contains(what), "{relative}: {reason}");
+            }
+        }
+        // A name that only begins the same way is another directory.
+        let beside = mkdir(home.join(format!("{relative}-cache")));
+        assert_eq!(check(&c, &beside, Source::Env), Ok(beside.clone()));
+    }
+}
+
+#[test]
+fn a_link_does_not_hide_a_place_for_secrets() {
+    let d = TestDir::new("secret-links");
+    let home = mkdir(d.join("home"));
+    let c = context(Some(&home), Some(owner_of(&d)));
+
+    // The keys live elsewhere and `~/.ssh` leads there: what is in them, and
+    // the directory that holds them, are both refused.
+    let dotfiles = mkdir(d.join("dotfiles"));
+    let inside = mkdir(dotfiles.join("ssh/sockets"));
+    symlink(dotfiles.join("ssh"), home.join(".ssh")).unwrap();
+    for source in ALL {
+        let reason = why(check(&c, &inside, source));
+        assert!(reason.contains("it is inside ~/.ssh"), "{reason}");
+        let reason = why(check(&c, &dotfiles, source));
+        assert!(reason.contains("it contains ~/.ssh"), "{reason}");
+    }
+
+    // A link from somewhere harmless into the keys is the keys.
+    let link = d.join("innocent");
+    symlink(&inside, &link).unwrap();
+    let reason = why(check(&c, &link, Source::Env));
+    assert!(reason.contains("it is inside ~/.ssh"), "{reason}");
+}
+
+#[test]
 fn the_locations_the_environment_names_are_off_limits() {
     let d = TestDir::new("named");
     let state = mkdir(d.join("xdg-state"));
@@ -614,8 +659,6 @@ fn every_place_that_must_never_be_a_cache_is_listed() {
         ".local",
         ".local/share",
         ".local/state",
-        ".gnupg",
-        ".ssh",
         "Desktop",
         "Documents",
         "Downloads",
@@ -627,6 +670,23 @@ fn every_place_that_must_never_be_a_cache_is_listed() {
     ] {
         assert!(
             RESERVED_UNDER_HOME.iter().any(|(r, _)| *r == relative),
+            "~/{relative} is not protected"
+        );
+    }
+}
+
+#[test]
+fn every_place_that_holds_secrets_is_listed() {
+    for relative in [
+        ".ssh",
+        ".gnupg",
+        ".password-store",
+        ".local/share/keyrings",
+        ".aws",
+        ".kube",
+    ] {
+        assert!(
+            SECRETS_UNDER_HOME.iter().any(|(r, _)| *r == relative),
             "~/{relative} is not protected"
         );
     }

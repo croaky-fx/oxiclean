@@ -282,11 +282,13 @@ no gain.
   first, so a link cannot launder a target, and refuses what can never be a cache:
   a relative path, anything that is not a directory, `/`, the home directory and
   its parents, system directories and trees, and the places settings, data, state,
-  keys and personal folders live. A root that came from the environment must also be
-  owned by the user running oxiclean and writable by nobody else. A refused root is
-  reported and left alone, nothing is cleaned in its place, and a tool that would
-  have emptied it is not started (`go clean -modcache` and `ccache -C` do their own
-  deleting). A home directory inside a system tree, as service accounts have,
+  keys and personal folders live. For `~/.ssh`, `~/.gnupg`, `~/.password-store`,
+  `~/.local/share/keyrings`, `~/.aws` and `~/.kube` that covers everything inside
+  them too, and any directory that holds one. A root that came from the
+  environment must also be owned by the user running oxiclean and writable by
+  nobody else. A refused root is reported and left alone, nothing is cleaned in
+  its place, and a tool that would have emptied it is not started
+  (`go clean -modcache` and `ccache -C` do their own deleting). A home directory inside a system tree, as service accounts have,
   exempts what lies under it. `DISTDIR` is held to the first part only, since it is
   root's and portage's, not the user's.
 - **Read-only trees.** Removing a directory means unlinking its entries, which needs
