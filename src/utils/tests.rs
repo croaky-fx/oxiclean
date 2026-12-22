@@ -3608,3 +3608,41 @@ fn test_a_variable_that_is_not_text_is_an_error_and_not_one_that_is_not_set() {
         Err("X is not valid UTF-8".to_string())
     );
 }
+
+#[test]
+fn a_scan_counts_on_one_line_and_wipes_it() {
+    let mut drawn = Vec::new();
+    {
+        let mut scanning = Scanning::new(Some(&mut drawn), Duration::ZERO);
+        scanning.file();
+        scanning.file();
+    }
+    let drawn = String::from_utf8(drawn).unwrap();
+    assert!(drawn.contains("Scanning... 1 files"), "{drawn:?}");
+    assert!(drawn.contains("Scanning... 2 files"), "{drawn:?}");
+    assert!(!drawn.contains('\n'), "{drawn:?}");
+    assert!(drawn.ends_with("\r\x1b[K"), "{drawn:?}");
+}
+
+#[test]
+fn a_quick_scan_draws_nothing() {
+    let mut drawn = Vec::new();
+    {
+        let mut scanning = Scanning::new(Some(&mut drawn), Duration::from_secs(3600));
+        scanning.file();
+    }
+    assert!(drawn.is_empty(), "{drawn:?}");
+}
+
+#[test]
+fn every_file_of_a_tree_is_counted() {
+    let d = TestDir::new("counted");
+    let tree = d.join("tree");
+    fs::create_dir_all(tree.join("a/b")).unwrap();
+    for file in ["one", "a/two", "a/b/three"] {
+        fs::write(tree.join(file), "x").unwrap();
+    }
+    let mut seen = 0;
+    dir_size_removable_counted(&tree, &Mounts::default(), &mut || seen += 1);
+    assert_eq!(seen, 3);
+}

@@ -794,12 +794,15 @@ fn partition_cache_entries(cache_dir: &Path, protected: &[String]) -> (Vec<PathB
 /// One `symlink_metadata` call answers all three questions (symlink? dir? size?).
 /// The `is_symlink()`/`is_dir()`/`metadata()` chain it replaced re-resolved the
 /// path three times per entry.
-fn entry_size(p: &Path, mounts: &Mounts) -> u64 {
+fn entry_size(p: &Path, mounts: &Mounts, seen: &mut dyn FnMut()) -> u64 {
     match std::fs::symlink_metadata(p) {
         // Left as it is, so nothing of it is freed (see `utils::remove_entry`).
         Ok(_) if mounts.is_mount_point(p) => 0,
-        Ok(md) if md.is_dir() => utils::dir_size_removable(p, mounts),
-        Ok(md) => utils::footprint_of(&md),
+        Ok(md) if md.is_dir() => utils::dir_size_removable_counted(p, mounts, seen),
+        Ok(md) => {
+            seen();
+            utils::footprint_of(&md)
+        }
         Err(_) => 0,
     }
 }
@@ -991,6 +994,7 @@ pub fn user_cache(
     // made it (a program run with sudo does): removing it fails whatever is done,
     // so it is not measured, counted or tried.
     let mut theirs: Vec<PathBuf> = Vec::new();
+    let mut scanning = utils::Scanning::on_terminal();
     let sized: Vec<(PathBuf, u64, bool)> = to_clean
         .into_iter()
         .filter_map(|p| {
@@ -1004,10 +1008,11 @@ pub fn user_cache(
                 .as_ref()
                 .map(|m| m.is_dir() && !m.is_symlink())
                 .unwrap_or(false);
-            let size = entry_size(&p, &mounts);
+            let size = entry_size(&p, &mounts, &mut || scanning.file());
             Some((p, size, is_real_dir))
         })
         .collect();
+    drop(scanning);
     utils::mention_foreign(&theirs);
 
     let clean_size: u64 = sized.iter().map(|(_, size, _)| size).sum();

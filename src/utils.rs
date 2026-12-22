@@ -3,12 +3,13 @@ use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::detect::Privilege;
 use crate::mounts::Mounts;
@@ -1329,10 +1330,24 @@ pub fn dir_size_removable(path: &Path, mounts: &Mounts) -> u64 {
     tree_size(path, mounts, Some(&owned_by_the_user))
 }
 
+/// [`dir_size_removable`], calling `seen` for each file it measures.
+pub fn dir_size_removable_counted(path: &Path, mounts: &Mounts, seen: &mut dyn FnMut()) -> u64 {
+    tree_size_counted(path, mounts, Some(&owned_by_the_user), seen)
+}
+
 /// The walk of [`dir_size_in`] and [`dir_size_removable`]. With `others`, a
 /// directory that is closed to us (see [`is_closed_to_us`]) is left out with
 /// everything in it, the tree itself included.
 fn tree_size(path: &Path, mounts: &Mounts, others: Option<Ours<'_>>) -> u64 {
+    tree_size_counted(path, mounts, others, &mut || {})
+}
+
+fn tree_size_counted(
+    path: &Path,
+    mounts: &Mounts,
+    others: Option<Ours<'_>>,
+    seen: &mut dyn FnMut(),
+) -> u64 {
     let Ok(top) = fs::symlink_metadata(path) else {
         return 0;
     };
@@ -1382,10 +1397,79 @@ fn tree_size(path: &Path, mounts: &Mounts, others: Option<Ours<'_>>) -> u64 {
                 stack.push(entry.path());
             } else if let Ok(md) = entry.metadata() {
                 footprint.add(&md);
+                seen();
             }
         }
     }
     footprint.total()
+}
+
+/// How long a walk goes unannounced, and how often its count is redrawn after that.
+const SCAN_REDRAW: Duration = Duration::from_millis(300);
+
+/// A line that counts what a long walk has been through, so that a slow disk
+/// does not look like a hang. It is drawn only on a terminal, only once the walk
+/// has taken a moment, and is wiped when the value is dropped.
+pub struct Scanning<W: Write> {
+    out: Option<W>,
+    every: Duration,
+    last: Instant,
+    files: u64,
+    drawn: bool,
+}
+
+impl Scanning<io::Stdout> {
+    /// Counts on stdout, or not at all: with `--quiet` or `--json`, into a pipe
+    /// or a file, or on a terminal that cannot redraw a line.
+    pub fn on_terminal() -> Self {
+        let wanted = !is_quiet()
+            && !silent()
+            && io::stdout().is_terminal()
+            && env::var_os("TERM").is_none_or(|term| term != "dumb");
+        Scanning::new(wanted.then(io::stdout), SCAN_REDRAW)
+    }
+}
+
+impl<W: Write> Scanning<W> {
+    fn new(out: Option<W>, every: Duration) -> Self {
+        Scanning {
+            out,
+            every,
+            last: Instant::now(),
+            files: 0,
+            drawn: false,
+        }
+    }
+
+    /// One more file has been measured.
+    pub fn file(&mut self) {
+        self.files += 1;
+        let Some(out) = self.out.as_mut() else {
+            return;
+        };
+        if self.last.elapsed() < self.every {
+            return;
+        }
+        // A terminal that has gone away is no reason to stop the run.
+        let _ = write!(
+            out,
+            "\r    {} Scanning... {} files\x1b[K",
+            "ℹ".blue(),
+            self.files
+        );
+        let _ = out.flush();
+        self.drawn = true;
+        self.last = Instant::now();
+    }
+}
+
+impl<W: Write> Drop for Scanning<W> {
+    fn drop(&mut self) {
+        if let (true, Some(out)) = (self.drawn, self.out.as_mut()) {
+            let _ = write!(out, "\r\x1b[K");
+            let _ = out.flush();
+        }
+    }
 }
 
 /// [`dir_size_in`] for a path spelled any way, against the mounts there are now.

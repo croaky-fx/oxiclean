@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- On a terminal, `--cache` counts the files as it measures them, so a large cache
+  on a slow disk does not look like a hang.
+
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,
   `~/.password-store`, `~/.local/share/keyrings`, `~/.aws` or `~/.kube` is

@@ -1951,29 +1951,29 @@ fn test_what_an_entry_frees_is_what_it_occupies_and_not_what_stays() {
     // A file: its blocks, which is not its length.
     fs::write(base.join("file"), data(70_000)).unwrap();
     let file = utils::allocated(&md(&base.join("file")));
-    assert_eq!(entry_size(&base.join("file"), &none), file);
+    assert_eq!(entry_size(&base.join("file"), &none, &mut || {}), file);
     assert_ne!(file, 70_000);
 
     // A directory: what is in it, and nothing for itself.
     make_dirs(base.join("dir/sub"));
     fs::write(base.join("dir/sub/inner"), data(70_000)).unwrap();
     assert_eq!(
-        entry_size(&base.join("dir"), &none),
+        entry_size(&base.join("dir"), &none, &mut || {}),
         utils::allocated(&md(&base.join("dir/sub/inner")))
     );
 
     // A link frees its own entry, never what it leads to.
     symlink(base.join("file"), base.join("link")).unwrap();
     assert_eq!(
-        entry_size(&base.join("link"), &none),
+        entry_size(&base.join("link"), &none, &mut || {}),
         utils::allocated(&md(&base.join("link")))
     );
-    assert!(entry_size(&base.join("link"), &none) < 70_000);
+    assert!(entry_size(&base.join("link"), &none, &mut || {}) < 70_000);
 
     // A file with another name stays on disk when this one goes.
     fs::hard_link(base.join("file"), base.join("twin")).unwrap();
-    assert_eq!(entry_size(&base.join("twin"), &none), 0);
-    assert_eq!(entry_size(&base.join("missing"), &none), 0);
+    assert_eq!(entry_size(&base.join("twin"), &none, &mut || {}), 0);
+    assert_eq!(entry_size(&base.join("missing"), &none, &mut || {}), 0);
 }
 
 /// Re-run the test `name` in a child process with `mode` in `OXI_CHILD` and
@@ -2129,12 +2129,12 @@ fn test_an_entry_frees_nothing_of_what_is_mounted_in_it() {
     let mounts = Mounts::of(&[&mnt, &alone]);
 
     // Mounted inside: not counted, because it is not removed with the tree.
-    assert_eq!(entry_size(&base.join("tree"), &mounts), own);
+    assert_eq!(entry_size(&base.join("tree"), &mounts, &mut || {}), own);
     // Mounted on the entry itself: all of it stays.
-    assert_eq!(entry_size(&alone, &mounts), 0);
+    assert_eq!(entry_size(&alone, &mounts, &mut || {}), 0);
     // The same trees with nothing mounted are counted whole.
-    assert!(entry_size(&base.join("tree"), &Mounts::default()) > own);
-    assert!(entry_size(&alone, &Mounts::default()) > 0);
+    assert!(entry_size(&base.join("tree"), &Mounts::default(), &mut || {}) > own);
+    assert!(entry_size(&alone, &Mounts::default(), &mut || {}) > 0);
 }
 
 // ── Apport: measure only flat report files, never kdump subdirs ──
