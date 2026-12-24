@@ -18,9 +18,10 @@
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,
-  `~/.password-store`, `~/.local/share/keyrings`, `~/.aws` or `~/.kube` is
-  refused, even with `--yes`. Before, only the folders themselves were, and
-  `~/.password-store`, the keyrings, `~/.aws` and `~/.kube` were not protected.
+  `~/.password-store`, `~/.local/share/keyrings`, `~/.local/share/kwalletd`,
+  `~/.aws` or `~/.kube` is refused, even with `--yes`. Before, only the folders
+  themselves were, and `~/.password-store`, the keyrings, KWallet, `~/.aws` and
+  `~/.kube` were not protected.
 
 ## [1.11.0] - 2026-12-22
 

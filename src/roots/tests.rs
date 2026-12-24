@@ -682,6 +682,7 @@ fn every_place_that_holds_secrets_is_listed() {
         ".gnupg",
         ".password-store",
         ".local/share/keyrings",
+        ".local/share/kwalletd",
         ".aws",
         ".kube",
     ] {

@@ -283,7 +283,7 @@ no gain.
   a relative path, anything that is not a directory, `/`, the home directory and
   its parents, system directories and trees, and the places settings, data, state,
   keys and personal folders live. For `~/.ssh`, `~/.gnupg`, `~/.password-store`,
-  `~/.local/share/keyrings`, `~/.aws` and `~/.kube` that covers everything inside
+  `~/.local/share/keyrings`, `~/.local/share/kwalletd`, `~/.aws` and `~/.kube` that covers everything inside
   them too, and any directory that holds one. A root that came from the
   environment must also be owned by the user running oxiclean and writable by
   nobody else. A refused root is reported and left alone, nothing is cleaned in

@@ -112,6 +112,7 @@ const SECRETS_UNDER_HOME: &[(&str, &str)] = &[
     (".gnupg", "where your keys live"),
     (".password-store", "where your passwords live"),
     (".local/share/keyrings", "where your keyrings live"),
+    (".local/share/kwalletd", "where your wallets live"),
     (".aws", "where your cloud credentials live"),
     (".kube", "where your cluster credentials live"),
 ];

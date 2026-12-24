@@ -1077,6 +1077,7 @@ fn test_xdg_cache_home_inside_a_place_for_secrets_is_refused() {
         ".gnupg",
         ".password-store",
         ".local/share/keyrings",
+        ".local/share/kwalletd",
         ".aws",
         ".kube",
     ] {
