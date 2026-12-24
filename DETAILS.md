@@ -18,7 +18,7 @@ unit test that fails loudly if a refactor breaks it.
 | `~/.cache/huggingface`, `~/.cache/torch`, `~/.cache/whisper` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | `~/.cache/JetBrains`, `~/.cache/Google`, `~/.cache/vim` | Application data that sits in the cache directory but is not a cache. JetBrains IDEs keep their Local History there, the edit record that rolls a file back without a commit. Android Studio is built on the same platform and keeps its system directory under `Google`. Arch's Vim package points Vim's swap, undo and backup directories at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | Entries of `~/.cache` you name with `--keep` or `OXICLEAN_KEEP` | Yours to say: an application's data that you would rather not lose, or a cache that is slow to build up. The list only adds to the ones above and cannot replace them, so no setting can make `--cache` remove what it would have kept. `--cache` removes whole entries of the directory, so a path inside one keeps the entry it lies in, and a path outside the directory keeps nothing. An entry that cannot be understood (`..`, `~name`) stops the run before anything is removed, since passing it over would delete what it was written to keep. |
-| Tools you leave out with `--skip` or `OXICLEAN_SKIP` | Environments that link into a cache (uv with `link-mode = "symlink"`, conda older than 26.9 with `allow_softlinks` or `always_softlink`) break when the cache is cleaned, and oxiclean cannot tell which of yours are. A tool that is left out is not looked at or started, so nothing of it is measured, cleaned or mentioned, with or without `--deep`. Names only take something out of a run, and no setting turns an operation on. A name that nothing is called stops the run before anything is removed. |
+| Tools you leave out with `--skip` or `OXICLEAN_SKIP` | Environments that link into a cache break when the cache is cleaned. oxiclean sees the usual settings for it (uv's `UV_LINK_MODE` and `uv.toml`, conda's `allow_softlinks` and `always_softlink`) and holds back, but not what one project or command set. A tool that is left out is not looked at or started, so nothing of it is measured, cleaned or mentioned, with or without `--deep`. Names only take something out of a run, and no setting turns an operation on. A name that nothing is called stops the run before anything is removed. |
 | `~/.cargo/bin` | Your installed binaries (`cargo-watch`, `rustfmt`), not a cache. |
 | pnpm store | Hardlinked into every `node_modules` on the disk. Deleting the directory silently breaks every project you have, so `pnpm store prune` is used instead. |
 | `~/.cache/pypoetry/virtualenvs` | Your environments. Only the download `cache/` is cleaned. |
@@ -655,7 +655,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-614 unit tests, 62 tests of the command line (`tests/cli_test.rs`) and 85 that run
+616 unit tests, 62 tests of the command line (`tests/cli_test.rs`) and 87 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:

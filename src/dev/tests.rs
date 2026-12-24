@@ -360,7 +360,7 @@ fn test_conda_counts_only_what_it_can_clean() {
     put(cache.join("used-1.0-0/info/index.json"));
     let linked = put(cache.join("used-1.0-0/lib/deep/used.so"));
     std::fs::hard_link(linked, env.join("used.so")).unwrap();
-    assert_eq!(conda_cleanable(&cache), 0);
+    assert_eq!(conda_cleanable(&cache, true), 0);
 
     let gone = [
         put(cache.join("unused-1.0-0.conda")),
@@ -373,7 +373,90 @@ fn test_conda_counts_only_what_it_can_clean() {
     ];
     let want: u64 = gone.iter().map(|file| utils::dir_size(file)).sum();
     assert!(want > 0);
-    assert_eq!(conda_cleanable(&cache), want);
+    assert_eq!(conda_cleanable(&cache, true), want);
+    // Without the unpacked packages: the archives and the two caches.
+    let want: u64 = gone[..5].iter().map(|file| utils::dir_size(file)).sum();
+    assert_eq!(conda_cleanable(&cache, false), want);
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
+fn test_old_conda_with_symlinks_keeps_its_unpacked_packages() {
+    let (top, root, home) = conda_install("conda_links");
+    let may = |root: &Path, vars: &[(OsString, OsString)]| {
+        conda_may_clean_packages(Some(root), &home, vars, &[])
+    };
+    let meta = |name: &str| root.join("conda-meta").join(name);
+    std::fs::write(meta("conda-26.7.2-py314_0.json"), "{}").unwrap();
+    assert!(may(&root, &[]), "nothing turns symlinks on");
+
+    for setting in [
+        "CONDA_ALWAYS_SOFTLINK",
+        "CONDA_allow_softlinks",
+        "CONDA_SOFTLINK",
+    ] {
+        assert!(!may(&root, &vars(&[(setting, "true")])), "{setting}");
+        assert!(may(&root, &vars(&[(setting, "False")])), "{setting}=False");
+    }
+    let condarc = home.join(".condarc");
+    std::fs::write(&condarc, "# allow_softlinks: true\nchannels: []\n").unwrap();
+    assert!(may(&root, &[]), "a comment turns nothing on");
+    std::fs::write(&condarc, "allow_softlinks: true\n").unwrap();
+    assert!(!may(&root, &[]));
+    assert!(
+        !conda_may_clean_packages(None, &home, &[], &[]),
+        "version unknown"
+    );
+    // A package whose name begins with `conda-` says nothing about conda.
+    std::fs::write(meta("conda-package-handling-99.0-0.json"), "{}").unwrap();
+    assert!(!may(&root, &[]));
+
+    for version in ["26.9.0", "26.11.0", "27.1.0"] {
+        let record = meta(&format!("conda-{version}-py314_0.json"));
+        std::fs::write(&record, "{}").unwrap();
+        assert!(may(&root, &[]), "{version}");
+        std::fs::remove_file(record).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
+fn test_uv_symlink_mode_is_found_in_the_variable_and_the_settings() {
+    let top = std::env::temp_dir().join(format!("oxiclean_uv_links_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let (home, etc) = (top.join("home"), top.join("etc"));
+    let on = |vars: &[(OsString, OsString)]| uv_uses_symlinks(Some(&home), vars, &etc);
+    assert!(!on(&[]));
+    assert!(on(&vars(&[("UV_LINK_MODE", "symlink")])));
+    assert!(!on(&vars(&[("UV_LINK_MODE", "hardlink")])));
+
+    let xdg = top.join("xdg");
+    let named = top.join("named.toml");
+    let places = [
+        (home.join(".config/uv/uv.toml"), vars(&[])),
+        (etc.join("uv/uv.toml"), vars(&[])),
+        (etc.join("xdg/uv/uv.toml"), vars(&[])),
+        (
+            xdg.join("uv/uv.toml"),
+            vars(&[("XDG_CONFIG_HOME", xdg.to_str().unwrap())]),
+        ),
+        (
+            xdg.join("uv/uv.toml"),
+            vars(&[("XDG_CONFIG_DIRS", xdg.to_str().unwrap())]),
+        ),
+        (
+            named.clone(),
+            vars(&[("UV_CONFIG_FILE", named.to_str().unwrap())]),
+        ),
+    ];
+    for (config, vars) in places {
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[pip]\nlink-mode = \"symlink\"\n").unwrap();
+        assert!(on(&vars), "{}", config.display());
+        std::fs::write(&config, "# link-mode = \"symlink\"\nlink-mode = \"copy\"\n").unwrap();
+        assert!(!on(&vars), "{}", config.display());
+        std::fs::remove_file(&config).unwrap();
+    }
     let _ = std::fs::remove_dir_all(&top);
 }
 

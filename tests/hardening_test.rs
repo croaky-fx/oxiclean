@@ -673,6 +673,68 @@ fn test_conda_is_not_started_when_every_package_is_in_use() {
     sb.cleanup();
 }
 
+#[test]
+fn test_old_conda_with_symlinks_is_not_asked_to_remove_packages() {
+    let sb = Sandbox::new("conda_softlink");
+    let cache = sb.home.join(".conda/pkgs");
+    let tarball = conda_cache(&cache, 2 * 1024 * 1024);
+    let unused = cache.join("numpy-2.0-0/info/index.json");
+    fs::create_dir_all(unused.parent().unwrap()).unwrap();
+    fs::write(&unused, [1u8; 8192]).unwrap();
+    // Its version cannot be told: it is not in an installation.
+    let script = "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+                  echo \"$*\" >> '@LOG@'\n\
+                  if [ \"$1\" = info ]; then echo '{\"pkgs_dirs\": [\"@CACHE@\"]}'; fi\n\
+                  if [ \"$1\" = clean ]; then rm -f '@TARBALL@'; fi\n"
+        .replace("@LOG@", sb.log.to_str().unwrap())
+        .replace("@CACHE@", cache.to_str().unwrap())
+        .replace("@TARBALL@", tarball.to_str().unwrap());
+    write_exec(&sb.bin.join("conda"), &script);
+
+    let out = sb
+        .oxiclean(&["--dev", "--yes"])
+        .env("CONDA_ALWAYS_SOFTLINK", "1")
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert!(
+        sb.calls()
+            .ends_with("clean --tarballs --index-cache --logfiles --yes\n"),
+        "{}",
+        report(&out)
+    );
+    assert!(
+        text(&out.stdout).contains("unpacked packages are left alone"),
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
+#[test]
+fn test_uv_cache_is_left_alone_when_environments_link_into_it() {
+    let sb = Sandbox::new("uv_symlink");
+    let cache = sb.home.join(".cache/uv");
+    fill_cache(&cache);
+    fake_uv(&sb, &cache, &WELL_BEHAVED);
+    let config = sb.home.join(".config/uv/uv.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "link-mode = \"symlink\"\n").unwrap();
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(entries(&cache), 1, "{}", report(&out));
+    assert!(!sb.calls().contains("cache clean"), "{}", report(&out));
+    assert!(
+        text(&out.stdout).contains("uv: link-mode is symlink"),
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
 // ── Tools that are not there ──
 
 /// The caches only their own tool may clean: what `--dev` calls each one, the

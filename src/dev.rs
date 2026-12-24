@@ -253,6 +253,52 @@ fn conda_cache_paths() -> Vec<PathBuf> {
 /// Where conda reads configuration for every user of the machine.
 const CONDA_SYSTEM_CONFIG: [&str; 2] = ["/etc/conda", "/var/lib/conda"];
 
+/// The installation a `conda` belongs to: `<root>/bin/conda` or
+/// `<root>/condabin/conda`, through any links, in a tree of the usual shape.
+fn conda_root(conda: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(conda).ok()?;
+    let bin = real.parent()?;
+    if !matches!(bin.file_name()?.to_str()?, "bin" | "condabin") {
+        return None;
+    }
+    let root = bin.parent()?;
+    let installed = ["condabin", "conda-meta", "pkgs"];
+    installed
+        .iter()
+        .all(|dir| root.join(dir).is_dir())
+        .then(|| root.to_path_buf())
+}
+
+/// The value of the environment variable `wanted` among `vars`.
+fn var_of<'a>(vars: &'a [(OsString, OsString)], wanted: &str) -> Option<&'a OsString> {
+    let found = vars.iter().find(|(name, _)| name == wanted);
+    found.map(|(_, value)| value)
+}
+
+/// The files and `condarc.d` directories conda reads its configuration from.
+fn conda_configs(
+    root: Option<&Path>,
+    home: &Path,
+    vars: &[(OsString, OsString)],
+    system: &[&Path],
+) -> Vec<PathBuf> {
+    let var = |wanted: &str| var_of(vars, wanted).map(PathBuf::from);
+    let mut places: Vec<PathBuf> = system.iter().map(|dir| dir.to_path_buf()).collect();
+    places.extend(root.map(Path::to_path_buf));
+    places.extend(var("CONDA_ROOT"));
+    places.extend(var("XDG_CONFIG_HOME").map(|dir| dir.join("conda")));
+    places.push(home.join(".config/conda"));
+    places.push(home.join(".conda"));
+    places.extend(var("CONDA_PREFIX"));
+    let mut configs: Vec<PathBuf> = places
+        .iter()
+        .flat_map(|dir| [".condarc", "condarc", "condarc.d"].map(|name| dir.join(name)))
+        .collect();
+    configs.push(home.join(".condarc"));
+    configs.extend(var("CONDARC"));
+    configs
+}
+
 /// The package caches conda uses when nothing says otherwise, `pkgs` in its
 /// installation and `~/.conda/pkgs`, found without starting conda, which can
 /// take 25 seconds from a cold hard disk.
@@ -285,46 +331,25 @@ fn default_conda_dirs(
         return None;
     }
 
-    // `<root>/bin/conda` or `<root>/condabin/conda`, through any links.
-    let real = std::fs::canonicalize(conda).ok()?;
-    let bin = real.parent()?;
-    if !matches!(bin.file_name()?.to_str()?, "bin" | "condabin") {
-        return None;
-    }
-    let root = bin.parent()?;
-    let installed = ["condabin", "conda-meta", "pkgs"];
-    if !installed.iter().all(|dir| root.join(dir).is_dir()) {
-        return None;
-    }
-
-    let var = |wanted: &str| {
-        let found = vars.iter().find(|(name, _)| name == wanted);
-        found.map(|(_, value)| PathBuf::from(value))
-    };
-    let mut places: Vec<PathBuf> = system.iter().map(|dir| dir.to_path_buf()).collect();
-    places.push(root.to_path_buf());
-    places.extend(var("XDG_CONFIG_HOME").map(|dir| dir.join("conda")));
-    places.push(home.join(".config/conda"));
-    places.push(home.join(".conda"));
-    places.extend(var("CONDA_PREFIX"));
-    let mut configs = places
+    let root = conda_root(conda)?;
+    const SETTINGS: [&str; 4] = ["pkgs_dirs", "root_prefix", "root_dir", "force_32bit"];
+    if conda_configs(Some(&root), home, vars, system)
         .iter()
-        .flat_map(|dir| ["", "."].map(|dot| dir.join(format!("{dot}condarc"))))
-        .chain(places.iter().map(|dir| dir.join("condarc.d")))
-        .chain([home.join(".condarc")]);
-    if configs.any(|config| may_move_conda_caches(&config)) {
+        .any(|config| conda_config_mentions(config, &SETTINGS))
+    {
         return None;
     }
     Some([root.join("pkgs"), home.join(".conda/pkgs")])
 }
 
 /// Whether this piece of conda's configuration, a file or a `condarc.d` of them,
-/// names a setting that moves the package caches, or cannot be read to find out.
-fn may_move_conda_caches(config: &Path) -> bool {
-    const SETTINGS: [&str; 4] = ["pkgs_dirs", "root_prefix", "root_dir", "force_32bit"];
+/// names one of `settings` outside a comment, or cannot be read to find out.
+fn conda_config_mentions(config: &Path, settings: &[&str]) -> bool {
     let file = |path: &Path| {
         std::fs::read_to_string(path).map_or(true, |text| {
-            SETTINGS.iter().any(|setting| text.contains(setting))
+            text.lines()
+                .map(|line| line.split('#').next().unwrap_or_default())
+                .any(|line| settings.iter().any(|setting| line.contains(setting)))
         })
     };
     match std::fs::metadata(config) {
@@ -335,6 +360,57 @@ fn may_move_conda_caches(config: &Path) -> bool {
         Ok(_) => false,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// Whether conda may remove unpacked packages. Not where symlinks are turned on
+/// (`allow_softlinks`, `always_softlink`) and conda may be older than 26.9:
+/// such a conda removes packages that environments link to, and they break.
+///
+/// What one command set for one environment is not seen.
+fn conda_may_clean_packages(
+    root: Option<&Path>,
+    home: &Path,
+    vars: &[(OsString, OsString)],
+    system: &[&Path],
+) -> bool {
+    let turned_on = vars.iter().any(|(name, value)| {
+        let name = name.to_string_lossy();
+        let off = ["", "0", "false", "no", "off", "n"];
+        name.strip_prefix("CONDA_")
+            .is_some_and(|setting| setting.to_ascii_uppercase().contains("SOFTLINK"))
+            && !off.contains(&value.to_string_lossy().to_ascii_lowercase().as_str())
+    }) || conda_configs(root, home, vars, system)
+        .iter()
+        .any(|config| conda_config_mentions(config, &["softlink"]));
+    !turned_on || root.is_some_and(conda_keeps_linked_packages)
+}
+
+/// Whether the conda installed in `root` is 26.9 or later, which leaves alone
+/// the packages that its environments link to. Read off the name of its own
+/// record, `conda-meta/conda-<version>-<build>.json`.
+fn conda_keeps_linked_packages(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join("conda-meta")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let version = name.to_str().and_then(|name| name.strip_prefix("conda-"));
+        let mut parts = version.unwrap_or_default().split(['.', '-']);
+        let mut number = || parts.next().and_then(|part| part.parse::<u32>().ok());
+        matches!((number(), number()), (Some(major), Some(minor)) if (major, minor) >= (26, 9))
+    })
+}
+
+/// [`conda_may_clean_packages`] for the conda on the `PATH` and this process.
+fn conda_packages_are_safe() -> bool {
+    let Some(conda) = utils::which_path("conda") else {
+        return true;
+    };
+    let home = utils::home_dir().unwrap_or_default();
+    let vars: Vec<_> = std::env::vars_os().collect();
+    let system = CONDA_SYSTEM_CONFIG.map(Path::new);
+    let root = conda_root(&conda);
+    conda_may_clean_packages(root.as_deref(), Path::new(&home), &vars, &system)
 }
 
 /// The package caches among `dirs` that conda would clean: the ones it can
@@ -351,9 +427,10 @@ fn writable_conda_caches(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf
         .collect()
 }
 
-/// What `conda clean --all` can remove from the package caches.
-fn conda_size(dirs: &[PathBuf]) -> u64 {
-    dirs.iter().map(|dir| conda_cleanable(dir)).sum()
+/// What conda can remove from the package caches, with or without the unpacked
+/// packages.
+fn conda_size(dirs: &[PathBuf], packages: bool) -> u64 {
+    dirs.iter().map(|dir| conda_cleanable(dir, packages)).sum()
 }
 
 /// What `conda clean --all` removes from one package cache, by conda's own
@@ -365,7 +442,7 @@ fn conda_size(dirs: &[PathBuf]) -> u64 {
 /// An environment that uses symlinks (`allow_softlinks`, `always_softlink`)
 /// does not show in the link counts. conda 26.9 and later keep its packages, and
 /// the figure here is then more than what gets freed.
-fn conda_cleanable(cache: &Path) -> u64 {
+fn conda_cleanable(cache: &Path, packages: bool) -> u64 {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return 0;
     };
@@ -378,7 +455,7 @@ fn conda_cleanable(cache: &Path) -> u64 {
                 Ok(kind) if kind.is_dir() => {
                     let package = entry.path();
                     matches!(&*name, "cache" | ".logs")
-                        || (package.join("info").is_dir() && !has_linked_file(&package))
+                        || (packages && package.join("info").is_dir() && !has_linked_file(&package))
                 }
                 Ok(kind) if kind.is_file() => {
                     let name = name.strip_suffix(".partial").unwrap_or(&name);
@@ -689,7 +766,48 @@ fn scan_pip() -> Vec<DevCache> {
 }
 
 fn scan_uv() -> Vec<DevCache> {
-    one(scan_simple("uv", reported(uv_cache_path()), "safe"))
+    let cache = scan_simple("uv", reported(uv_cache_path()), "safe");
+    let home = utils::home_dir();
+    let vars: Vec<_> = std::env::vars_os().collect();
+    let home = home.as_deref().map(Path::new);
+    if cache.is_some() && uv_uses_symlinks(home, &vars, Path::new("/etc")) {
+        utils::skip(
+            "uv: link-mode is symlink, so emptying its cache would break the environments \
+             that link into it — left alone",
+        );
+        return Vec::new();
+    }
+    one(cache)
+}
+
+/// Whether uv is set to install packages as symlinks into its cache, so that
+/// emptying the cache breaks the environments made that way. Looks at
+/// `UV_LINK_MODE`, `UV_CONFIG_FILE`, and the user's and the machine's
+/// `uv.toml`; what a single project or command sets is not seen.
+fn uv_uses_symlinks(home: Option<&Path>, vars: &[(OsString, OsString)], etc: &Path) -> bool {
+    let var = |wanted: &str| var_of(vars, wanted).filter(|value| !value.is_empty());
+    if var("UV_LINK_MODE").is_some_and(|mode| mode.eq_ignore_ascii_case("symlink")) {
+        return true;
+    }
+    let user = var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".config")));
+    let shared = var("XDG_CONFIG_DIRS").map_or_else(
+        || vec![etc.join("xdg")],
+        |dirs| std::env::split_paths(dirs).collect(),
+    );
+    user.into_iter()
+        .chain(shared)
+        .chain([etc.to_path_buf()])
+        .map(|dir| dir.join("uv/uv.toml"))
+        .chain(var("UV_CONFIG_FILE").map(PathBuf::from))
+        .any(|config| {
+            std::fs::read_to_string(config).is_ok_and(|text| {
+                text.lines()
+                    .map(|line| line.split('#').next().unwrap_or_default())
+                    .any(|line| line.contains("link-mode") && line.contains("symlink"))
+            })
+        })
 }
 
 fn scan_pipenv() -> Vec<DevCache> {
@@ -712,7 +830,15 @@ fn scan_conda() -> Vec<DevCache> {
         needs_tool("conda", "conda", root);
         return Vec::new();
     }
-    let size = conda_size(&conda_cache_paths());
+    let dirs = conda_cache_paths();
+    let packages = conda_packages_are_safe();
+    if !packages && !dirs.is_empty() {
+        utils::skip(
+            "conda: symlinks are on and this conda may be older than 26.9, so its unpacked \
+             packages are left alone",
+        );
+    }
+    let size = conda_size(&dirs, packages);
     one((size > 0).then_some(DevCache {
         name: "conda",
         size,
@@ -1378,8 +1504,20 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
 
         "conda" => {
             let dirs = conda_cache_paths();
-            run_tool(c, "conda", &["clean", "--all", "--yes"]);
-            c.size.saturating_sub(conda_size(&dirs))
+            let packages = conda_packages_are_safe();
+            let what: &[&str] = if packages {
+                &["clean", "--all", "--yes"]
+            } else {
+                &[
+                    "clean",
+                    "--tarballs",
+                    "--index-cache",
+                    "--logfiles",
+                    "--yes",
+                ]
+            };
+            run_tool(c, "conda", what);
+            c.size.saturating_sub(conda_size(&dirs, packages))
         }
 
         // ── C/C++ ──

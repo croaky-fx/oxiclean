@@ -19,6 +19,10 @@
   index and log caches, and packages that no environment uses. Files of packages
   in use were counted too, so it promised space that stayed and ran `conda clean`
   with nothing to do.
+- `--dev` leaves uv's cache alone when `UV_LINK_MODE` or a `uv.toml` says
+  `symlink`, and leaves conda's unpacked packages alone when symlinks are on and
+  conda is older than 26.9. Cleaning them broke the environments that link into
+  the cache.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,

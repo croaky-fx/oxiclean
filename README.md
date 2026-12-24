@@ -392,11 +392,13 @@ Each of those is enforced by a test. [Full list and rationale →](DETAILS.md#wh
 **One setup can't be seen from outside: environments that link into the cache.** uv
 installs packages as symlinks into its cache only when told to (`UV_LINK_MODE=symlink`,
 or `link-mode = "symlink"` in its settings), and clearing the cache then breaks those
-environments; with its default link modes they keep working. conda hard-links or copies
-unless you turn on `allow_softlinks` or `always_softlink`. With symlinks, conda 26.9 and
-later keep the packages that the environments they know link to, so less is freed than
-oxiclean shows; an older conda removes them and those environments break. If you have
-environments like that, leave the tools out: `--skip uv,conda`, or
+environments; with its default link modes they keep working. oxiclean leaves uv's cache
+alone when `UV_LINK_MODE` or your `uv.toml` (or the machine's) says `symlink`. conda
+hard-links or copies unless you turn on `allow_softlinks` or `always_softlink`. With
+those on, conda 26.9 and later keep the packages that the environments they know link to,
+so less is freed than oxiclean shows; an older conda would remove them, so oxiclean then
+cleans only its archives and caches. What a single project or command sets is not seen:
+if you have environments made that way, leave the tools out with `--skip uv,conda` or
 `export OXICLEAN_SKIP=uv,conda`.
 
 `--all` does *not* include `--dev` on purpose. Dev caches have very different
@@ -532,7 +534,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 614 unit tests, the 147 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 616 unit tests, the 149 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 
