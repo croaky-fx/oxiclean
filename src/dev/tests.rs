@@ -341,6 +341,42 @@ fn test_every_writable_conda_cache_counts() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Only what `conda clean --all` removes is counted: a package an environment
+/// links into stays whole, with the files that only the cache holds.
+#[test]
+fn test_conda_counts_only_what_it_can_clean() {
+    let top = std::env::temp_dir().join(format!("oxiclean_conda_rules_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let (cache, env) = (top.join("pkgs"), top.join("env"));
+    let put = |path: PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [1u8; 8192]).unwrap();
+        path
+    };
+    std::fs::create_dir_all(&env).unwrap();
+    put(cache.join("urls.txt"));
+    put(cache.join("notes"));
+    put(cache.join("not-a-package/file"));
+    put(cache.join("used-1.0-0/info/index.json"));
+    let linked = put(cache.join("used-1.0-0/lib/deep/used.so"));
+    std::fs::hard_link(linked, env.join("used.so")).unwrap();
+    assert_eq!(conda_cleanable(&cache), 0);
+
+    let gone = [
+        put(cache.join("unused-1.0-0.conda")),
+        put(cache.join("old-1.0-0.tar.bz2")),
+        put(cache.join("half-1.0-0.conda.partial")),
+        put(cache.join("cache/repodata.json")),
+        put(cache.join(".logs/solve.log")),
+        put(cache.join("unused-1.0-0/info/index.json")),
+        put(cache.join("unused-1.0-0/lib/unused.so")),
+    ];
+    let want: u64 = gone.iter().map(|file| utils::dir_size(file)).sum();
+    assert!(want > 0);
+    assert_eq!(conda_cleanable(&cache), want);
+    let _ = std::fs::remove_dir_all(&top);
+}
+
 /// ccache is a pure compiler cache — fully safe to wipe. Just guard that
 /// the resolved path is the ccache dir and not something unrelated.
 #[test]

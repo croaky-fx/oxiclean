@@ -648,6 +648,31 @@ fn test_conda_as_installed_is_cleaned_without_being_asked_where_its_caches_are()
     sb.cleanup();
 }
 
+#[test]
+fn test_conda_is_not_started_when_every_package_is_in_use() {
+    let sb = Sandbox::new("conda_in_use");
+    let cache = sb.home.join(".conda/pkgs");
+    let file = cache.join("numpy-2.0-0/lib/numpy.so");
+    fs::create_dir_all(cache.join("numpy-2.0-0/info")).unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(cache.join("urls.txt"), "").unwrap();
+    fs::write(cache.join("numpy-2.0-0/info/index.json"), [1u8; 8192]).unwrap();
+    fs::write(&file, [1u8; 8192]).unwrap();
+    fs::hard_link(&file, sb.home.join("numpy.so")).unwrap();
+    let script = "#!/bin/sh\n\
+                  echo \"$*\" >> '@LOG@'\n\
+                  echo '{\"pkgs_dirs\": [\"@CACHE@\"]}'\n"
+        .replace("@LOG@", sb.log.to_str().unwrap())
+        .replace("@CACHE@", cache.to_str().unwrap());
+    write_exec(&sb.bin.join("conda"), &script);
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(sb.calls(), "info --json\n", "{}", report(&out));
+    sb.cleanup();
+}
+
 // ── Tools that are not there ──
 
 /// The caches only their own tool may clean: what `--dev` calls each one, the

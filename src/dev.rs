@@ -29,6 +29,7 @@
 use colored::Colorize;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::mounts::Mounts;
@@ -350,9 +351,60 @@ fn writable_conda_caches(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf
         .collect()
 }
 
-/// What the package caches come to together.
+/// What `conda clean --all` can remove from the package caches.
 fn conda_size(dirs: &[PathBuf]) -> u64 {
-    dirs.iter().map(|dir| utils::dir_size(dir)).sum()
+    dirs.iter().map(|dir| conda_cleanable(dir)).sum()
+}
+
+/// What `conda clean --all` removes from one package cache, by conda's own
+/// rules: the downloaded archives, the index and log caches, and the extracted
+/// packages of which no file is linked from anywhere else. A package goes whole
+/// or not at all, so what a package in use holds alone, its `info/` among it,
+/// stays.
+///
+/// An environment that uses symlinks (`allow_softlinks`, `always_softlink`)
+/// does not show in the link counts. conda 26.9 and later keep its packages, and
+/// the figure here is then more than what gets freed.
+fn conda_cleanable(cache: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(cache) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    let package = entry.path();
+                    matches!(&*name, "cache" | ".logs")
+                        || (package.join("info").is_dir() && !has_linked_file(&package))
+                }
+                Ok(kind) if kind.is_file() => {
+                    let name = name.strip_suffix(".partial").unwrap_or(&name);
+                    name.ends_with(".conda") || name.ends_with(".tar.bz2")
+                }
+                _ => false,
+            }
+        })
+        .map(|entry| utils::dir_size(&entry.path()))
+        .sum()
+}
+
+/// Whether a file below `package` has a second name, which is how conda tells
+/// that an environment uses the package. What cannot be looked at counts as used.
+fn has_linked_file(package: &Path) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(package) else {
+        return true;
+    };
+    entries.any(|entry| {
+        let Ok(entry) = entry else { return true };
+        match entry.metadata() {
+            Ok(md) if md.is_dir() => has_linked_file(&entry.path()),
+            Ok(md) => md.nlink() > 1,
+            Err(_) => true,
+        }
+    })
 }
 
 /// The entries of `pkgs_dirs` in the JSON that `conda info --json` prints, or

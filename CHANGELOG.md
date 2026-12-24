@@ -15,6 +15,10 @@
 - `--dev` measures every conda package cache that `conda clean` empties, not only
   the first. Where the first was empty, as with a system-wide conda, nothing was
   listed and `conda clean` was never run.
+- `--dev` counts for conda only what `conda clean` removes: package archives, its
+  index and log caches, and packages that no environment uses. Files of packages
+  in use were counted too, so it promised space that stayed and ran `conda clean`
+  with nothing to do.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,
