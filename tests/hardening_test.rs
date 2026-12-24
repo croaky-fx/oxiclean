@@ -617,6 +617,37 @@ fn test_conda_is_cleaned_when_only_a_later_package_cache_holds_anything() {
     sb.cleanup();
 }
 
+#[test]
+fn test_conda_as_installed_is_cleaned_without_being_asked_where_its_caches_are() {
+    // Configuration of this machine's own would rightly have conda asked.
+    if ["/etc/conda", "/var/lib/conda"]
+        .iter()
+        .any(|dir| Path::new(dir).exists())
+    {
+        return;
+    }
+    let sb = Sandbox::new("conda_layout");
+    let root = sb.root.join("miniforge3");
+    for dir in ["bin", "condabin", "conda-meta"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let tarball = conda_cache(&root.join("pkgs"), 2 * 1024 * 1024);
+    let script = "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+                  echo \"$*\" >> '@LOG@'\n\
+                  if [ \"$1\" = clean ]; then rm -f '@TARBALL@'; fi\n"
+        .replace("@LOG@", sb.log.to_str().unwrap())
+        .replace("@TARBALL@", tarball.to_str().unwrap());
+    write_exec(&root.join("bin/conda"), &script);
+    std::os::unix::fs::symlink(root.join("bin/conda"), sb.bin.join("conda")).unwrap();
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(sb.calls(), "clean --all --yes\n", "{}", report(&out));
+    assert!(text(&out.stdout).contains("2.00 MB"), "{}", report(&out));
+    sb.cleanup();
+}
+
 // ── Tools that are not there ──
 
 /// The caches only their own tool may clean: what `--dev` calls each one, the

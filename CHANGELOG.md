@@ -6,6 +6,11 @@
 - On a terminal, `--cache` counts the files as it measures them, so a large cache
   on a slow disk does not look like a hang.
 
+### Changed
+- `--dev` finds conda's package caches without starting conda, which can take 25
+  seconds from a cold hard disk. conda is still asked when a variable or a
+  `condarc` could have moved them, and it still does the cleaning.
+
 ### Fixed
 - `--dev` measures every conda package cache that `conda clean` empties, not only
   the first. Where the first was empty, as with a system-wide conda, nothing was

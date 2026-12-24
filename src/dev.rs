@@ -28,6 +28,7 @@
 
 use colored::Colorize;
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::mounts::Mounts;
@@ -227,10 +228,18 @@ fn deno_dir_path() -> Root {
 }
 
 /// conda's package caches: every directory in `pkgs_dirs` that `conda clean`
-/// empties, as `conda info --json` names them. Falls back to `~/.conda/pkgs`
-/// when conda does not answer.
+/// empties. They are read off the installation when nothing can have moved them
+/// (see [`default_conda_dirs`]), and asked of `conda info --json` otherwise.
+/// Falls back to `~/.conda/pkgs` when conda does not answer.
 fn conda_cache_paths() -> Vec<PathBuf> {
-    if utils::which("conda") {
+    if let Some(conda) = utils::which_path("conda") {
+        if let Some(home) = utils::home_dir() {
+            let vars: Vec<_> = std::env::vars_os().collect();
+            let system = CONDA_SYSTEM_CONFIG.map(Path::new);
+            if let Some(dirs) = default_conda_dirs(&conda, Path::new(&home), &vars, &system) {
+                return writable_conda_caches(dirs);
+            }
+        }
         if let Some(out) = utils::capture("conda", &["info", "--json"]) {
             if let Some(dirs) = parse_conda_pkgs_dirs(&out) {
                 return writable_conda_caches(dirs.into_iter().map(PathBuf::from));
@@ -238,6 +247,93 @@ fn conda_cache_paths() -> Vec<PathBuf> {
         }
     }
     home_join(".conda/pkgs").into_iter().collect()
+}
+
+/// Where conda reads configuration for every user of the machine.
+const CONDA_SYSTEM_CONFIG: [&str; 2] = ["/etc/conda", "/var/lib/conda"];
+
+/// The package caches conda uses when nothing says otherwise, `pkgs` in its
+/// installation and `~/.conda/pkgs`, found without starting conda, which can
+/// take 25 seconds from a cold hard disk.
+///
+/// `None`, and conda is asked, as soon as something could say otherwise: a
+/// variable or a configuration file that may move the caches, a file that cannot
+/// be read, or a `conda` that does not sit in an installation of the usual
+/// shape. The configuration is not interpreted any further than that: what it
+/// means is conda's business.
+fn default_conda_dirs(
+    conda: &Path,
+    home: &Path,
+    vars: &[(OsString, OsString)],
+    system: &[&Path],
+) -> Option<[PathBuf; 2]> {
+    let moves_them = |name: &str| match name.strip_prefix("CONDA_") {
+        // conda takes a setting from `CONDA_<name>` in any case.
+        Some(setting) => {
+            let setting = setting.to_ascii_uppercase();
+            ["PKGS", "ROOT", "32BIT"]
+                .iter()
+                .any(|part| setting.contains(part))
+        }
+        None => name == "CONDARC",
+    };
+    if vars
+        .iter()
+        .any(|(name, _)| moves_them(&name.to_string_lossy()))
+    {
+        return None;
+    }
+
+    // `<root>/bin/conda` or `<root>/condabin/conda`, through any links.
+    let real = std::fs::canonicalize(conda).ok()?;
+    let bin = real.parent()?;
+    if !matches!(bin.file_name()?.to_str()?, "bin" | "condabin") {
+        return None;
+    }
+    let root = bin.parent()?;
+    let installed = ["condabin", "conda-meta", "pkgs"];
+    if !installed.iter().all(|dir| root.join(dir).is_dir()) {
+        return None;
+    }
+
+    let var = |wanted: &str| {
+        let found = vars.iter().find(|(name, _)| name == wanted);
+        found.map(|(_, value)| PathBuf::from(value))
+    };
+    let mut places: Vec<PathBuf> = system.iter().map(|dir| dir.to_path_buf()).collect();
+    places.push(root.to_path_buf());
+    places.extend(var("XDG_CONFIG_HOME").map(|dir| dir.join("conda")));
+    places.push(home.join(".config/conda"));
+    places.push(home.join(".conda"));
+    places.extend(var("CONDA_PREFIX"));
+    let mut configs = places
+        .iter()
+        .flat_map(|dir| ["", "."].map(|dot| dir.join(format!("{dot}condarc"))))
+        .chain(places.iter().map(|dir| dir.join("condarc.d")))
+        .chain([home.join(".condarc")]);
+    if configs.any(|config| may_move_conda_caches(&config)) {
+        return None;
+    }
+    Some([root.join("pkgs"), home.join(".conda/pkgs")])
+}
+
+/// Whether this piece of conda's configuration, a file or a `condarc.d` of them,
+/// names a setting that moves the package caches, or cannot be read to find out.
+fn may_move_conda_caches(config: &Path) -> bool {
+    const SETTINGS: [&str; 4] = ["pkgs_dirs", "root_prefix", "root_dir", "force_32bit"];
+    let file = |path: &Path| {
+        std::fs::read_to_string(path).map_or(true, |text| {
+            SETTINGS.iter().any(|setting| text.contains(setting))
+        })
+    };
+    match std::fs::metadata(config) {
+        Ok(md) if md.is_file() => file(config),
+        Ok(md) if md.is_dir() => std::fs::read_dir(config).map_or(true, |mut entries| {
+            entries.any(|entry| entry.map_or(true, |e| e.path().is_file() && file(&e.path())))
+        }),
+        Ok(_) => false,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The package caches among `dirs` that conda would clean: the ones it can

@@ -1,5 +1,6 @@
 use super::*;
 use crate::testdir::TestDir;
+use std::ffi::OsString;
 use std::fs;
 
 // ── scan helpers behaviour ──────────────────────────
@@ -158,15 +159,106 @@ fn test_npm_target_is_cacache_not_globals() {
     }
 }
 
-/// conda must use the official `conda clean` command (which only removes
-/// tarballs/index/unused pkgs), and its path must point at the package
-/// cache, never at `envs/` where real environments live.
-#[test]
-fn test_conda_path_is_pkgs_not_envs() {
-    for p in conda_cache_paths() {
-        let s = p.to_string_lossy().to_string();
-        assert!(!s.contains("/envs/"), "conda must never target envs/: {s}");
+/// An installation laid out as conda's own installers leave it, and a home.
+fn conda_install(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let top = std::env::temp_dir().join(format!("oxiclean_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let (root, home) = (top.join("miniforge3"), top.join("home"));
+    for dir in ["bin", "condabin", "conda-meta", "pkgs"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
     }
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(root.join("bin/conda"), "").unwrap();
+    std::fs::write(root.join(".condarc"), "channels:\n  - conda-forge\n").unwrap();
+    let top = std::fs::canonicalize(top).unwrap();
+    (top.clone(), top.join("miniforge3"), top.join("home"))
+}
+
+fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+/// conda is only ever pointed at package caches, never at `envs/` where real
+/// environments live.
+#[test]
+fn test_conda_caches_are_read_off_an_installation_left_as_it_came() {
+    let (top, root, home) = conda_install("conda_plain");
+    let want = Some([root.join("pkgs"), home.join(".conda/pkgs")]);
+    // What an activated environment sets moves nothing.
+    let activated = vars(&[
+        ("CONDA_PREFIX", "/nowhere"),
+        ("CONDA_EXE", "/nowhere/bin/conda"),
+        ("CONDA_SHLVL", "1"),
+        ("CONDA_DEFAULT_ENV", "base"),
+        ("CONDA_PYTHON_EXE", "/nowhere/bin/python"),
+        ("_CONDA_ROOT", "/nowhere"),
+    ]);
+    let conda = root.join("bin/conda");
+    assert_eq!(default_conda_dirs(&conda, &home, &activated, &[]), want);
+    let link = home.join("conda");
+    std::os::unix::fs::symlink(&conda, &link).unwrap();
+    assert_eq!(default_conda_dirs(&link, &home, &[], &[]), want);
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
+fn test_conda_is_asked_whenever_its_caches_may_have_moved() {
+    let (top, root, home) = conda_install("conda_moved");
+    let conda = root.join("bin/conda");
+    let elsewhere = top.join("elsewhere");
+    let asked = |vars: &[(OsString, OsString)]| {
+        default_conda_dirs(&conda, &home, vars, &[&elsewhere.join("etc")]).is_none()
+    };
+    assert!(!asked(&[]));
+
+    for name in [
+        "CONDA_PKGS_DIRS",
+        "CONDA_pkgs_dirs",
+        "CONDA_ROOT",
+        "CONDA_ROOT_PREFIX",
+        "CONDA_FORCE_32BIT",
+        "CONDARC",
+    ] {
+        assert!(asked(&vars(&[(name, "x")])), "{name}");
+    }
+
+    let xdg = elsewhere.join("xdg");
+    let env = elsewhere.join("env");
+    let with = vars(&[
+        ("XDG_CONFIG_HOME", xdg.to_str().unwrap()),
+        ("CONDA_PREFIX", env.to_str().unwrap()),
+    ]);
+    for config in [
+        elsewhere.join("etc/condarc"),
+        root.join("condarc.d/site.yml"),
+        xdg.join("conda/.condarc"),
+        home.join(".config/conda/condarc"),
+        home.join(".conda/condarc.d/mine.yaml"),
+        home.join(".condarc"),
+        env.join(".condarc"),
+    ] {
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let before = std::fs::read(&config).ok();
+        std::fs::write(&config, "pkgs_dirs:\n  - /data/pkgs\n").unwrap();
+        assert!(asked(&with), "{}", config.display());
+        // Text that is not UTF-8 cannot be looked through.
+        std::fs::write(&config, [0xff, 0xfe]).unwrap();
+        assert!(asked(&with), "{}", config.display());
+        match before {
+            Some(text) => std::fs::write(&config, text).unwrap(),
+            None => std::fs::remove_file(&config).unwrap(),
+        }
+        assert!(!asked(&with), "{}", config.display());
+    }
+
+    // A `conda` that is not where an installation keeps it, then one that is in
+    // no installation.
+    let stray = top.join("conda");
+    std::fs::write(&stray, "").unwrap();
+    assert_eq!(default_conda_dirs(&stray, &home, &[], &[]), None);
+    std::fs::remove_dir(root.join("conda-meta")).unwrap();
+    assert!(asked(&[]));
+    let _ = std::fs::remove_dir_all(&top);
 }
 
 /// The `pkgs_dirs` parser must read every array entry, and must return `None`
