@@ -577,6 +577,46 @@ fn test_without_deep_the_maven_repository_is_left_alone() {
     sb.cleanup();
 }
 
+// ── conda ──
+
+/// A package cache as conda knows one, holding `bytes` of a download.
+fn conda_cache(dir: &Path, bytes: usize) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("urls.txt"), "").unwrap();
+    let tarball = dir.join("numpy.conda");
+    fs::write(&tarball, vec![0u8; bytes]).unwrap();
+    tarball
+}
+
+#[test]
+fn test_conda_is_cleaned_when_only_a_later_package_cache_holds_anything() {
+    // Only the first of `pkgs_dirs` was measured: with a system-wide conda that
+    // one can be empty while the user's own holds everything, and then conda
+    // was never asked to clean.
+    let sb = Sandbox::new("conda_later_cache");
+    let system = sb.root.join("opt/conda/pkgs");
+    let own = sb.home.join(".conda/pkgs");
+    conda_cache(&system, 0);
+    let tarball = conda_cache(&own, 2 * 1024 * 1024);
+
+    let script = "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+                  echo \"$*\" >> '@LOG@'\n\
+                  if [ \"$1\" = info ]; then echo '{\"pkgs_dirs\": [\"@SYSTEM@\", \"@OWN@\"]}'; fi\n\
+                  if [ \"$1\" = clean ]; then rm -f '@TARBALL@'; fi\n"
+        .replace("@LOG@", sb.log.to_str().unwrap())
+        .replace("@SYSTEM@", system.to_str().unwrap())
+        .replace("@OWN@", own.to_str().unwrap())
+        .replace("@TARBALL@", tarball.to_str().unwrap());
+    write_exec(&sb.bin.join("conda"), &script);
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert!(sb.calls().contains("clean --all --yes"), "{}", report(&out));
+    assert!(text(&out.stdout).contains("2.00 MB"), "{}", report(&out));
+    sb.cleanup();
+}
+
 // ── Tools that are not there ──
 
 /// The caches only their own tool may clean: what `--dev` calls each one, the

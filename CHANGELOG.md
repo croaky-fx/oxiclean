@@ -6,6 +6,11 @@
 - On a terminal, `--cache` counts the files as it measures them, so a large cache
   on a slow disk does not look like a hang.
 
+### Fixed
+- `--dev` measures every conda package cache that `conda clean` empties, not only
+  the first. Where the first was empty, as with a system-wide conda, nothing was
+  listed and `conda clean` was never run.
+
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,
   `~/.password-store`, `~/.local/share/keyrings`, `~/.aws` or `~/.kube` is

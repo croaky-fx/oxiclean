@@ -163,50 +163,51 @@ fn test_npm_target_is_cacache_not_globals() {
 /// cache, never at `envs/` where real environments live.
 #[test]
 fn test_conda_path_is_pkgs_not_envs() {
-    if let Some(p) = conda_cache_path() {
+    for p in conda_cache_paths() {
         let s = p.to_string_lossy().to_string();
         assert!(!s.contains("/envs/"), "conda must never target envs/: {s}");
     }
 }
 
-/// The `pkgs_dirs` parser must read the first array entry, and must return
-/// `None` (so the caller falls back) for an empty array or a missing key.
+/// The `pkgs_dirs` parser must read every array entry, and must return `None`
+/// (so the caller falls back) for an empty array or a missing key.
 #[test]
-fn test_parse_conda_pkgs_dir() {
+fn test_parse_conda_pkgs_dirs() {
     let json = r#"{"pkgs_dirs": ["/home/u/.conda/pkgs", "/opt/conda/pkgs"], "envs_dirs": ["/home/u/.conda/envs"]}"#;
     assert_eq!(
-        parse_conda_pkgs_dir(json).as_deref(),
-        Some("/home/u/.conda/pkgs")
+        parse_conda_pkgs_dirs(json),
+        Some(vec![
+            "/home/u/.conda/pkgs".to_owned(),
+            "/opt/conda/pkgs".to_owned()
+        ])
     );
 
     // Empty array must NOT leak into envs_dirs' value.
     let empty = r#"{"pkgs_dirs": [], "envs_dirs": ["/home/u/.conda/envs"]}"#;
-    assert_eq!(parse_conda_pkgs_dir(empty), None);
+    assert_eq!(parse_conda_pkgs_dirs(empty), None);
 
     // Missing key.
-    assert_eq!(parse_conda_pkgs_dir(r#"{"envs_dirs": []}"#), None);
+    assert_eq!(parse_conda_pkgs_dirs(r#"{"envs_dirs": []}"#), None);
 }
 
 #[test]
 fn test_conda_paths_are_read_the_way_json_writes_them() {
+    let one = |json: &str| parse_conda_pkgs_dirs(json).map(|dirs| dirs.join(","));
     // Python escapes what is not ASCII: the path is what the escapes say.
-    let arabic = r#"{"pkgs_dirs": ["/home/محمد/.conda/pkgs"]}"#;
+    let arabic = r#"{"pkgs_dirs": ["/home/\u0645\u062d\u0645\u062f/.conda/pkgs"]}"#;
     assert_eq!(
-        parse_conda_pkgs_dir(arabic).as_deref(),
-        Some("/home/محمد/.conda/pkgs")
+        one(arabic).as_deref(),
+        Some("/home/\u{645}\u{62d}\u{645}\u{62f}/.conda/pkgs")
     );
     // Quotes and backslashes in a name.
     let odd = r#"{"pkgs_dirs": ["/home/we\"ird\\dir/pkgs"]}"#;
-    assert_eq!(
-        parse_conda_pkgs_dir(odd).as_deref(),
-        Some(r#"/home/we"ird\dir/pkgs"#)
-    );
+    assert_eq!(one(odd).as_deref(), Some(r#"/home/we"ird\dir/pkgs"#));
     // The key's name inside another value is not the key.
     let decoy = r#"{"note": "\"pkgs_dirs\": [\"/decoy\"]", "pkgs_dirs": ["/real"]}"#;
-    assert_eq!(parse_conda_pkgs_dir(decoy).as_deref(), Some("/real"));
+    assert_eq!(one(decoy).as_deref(), Some("/real"));
     // What comes after the document is not read.
     let trailing = "{\"pkgs_dirs\": [\"/a\"]}\nsome wrapper's goodbye";
-    assert_eq!(parse_conda_pkgs_dir(trailing).as_deref(), Some("/a"));
+    assert_eq!(one(trailing).as_deref(), Some("/a"));
 }
 
 #[test]
@@ -217,12 +218,35 @@ fn test_what_is_not_a_package_directory_falls_back() {
         "WARNING first {\"pkgs_dirs\": [\"/a\"]}",
         r#"{"pkgs_dirs": [""]}"#,
         r#"{"pkgs_dirs": [1, "/a"]}"#,
+        r#"{"pkgs_dirs": ["/a", null]}"#,
         r#"{"pkgs_dirs": "/a"}"#,
         r#"{"pkgs_dirs": null}"#,
         r#"["pkgs_dirs", ["/a"]]"#,
     ] {
-        assert_eq!(parse_conda_pkgs_dir(json), None, "{json:?}");
+        assert_eq!(parse_conda_pkgs_dirs(json), None, "{json:?}");
     }
+}
+
+/// `conda clean` empties every package cache it can write to, so each of them
+/// is measured, and one without a `urls.txt` is not a cache to conda.
+#[test]
+fn test_every_writable_conda_cache_counts() {
+    let root = std::env::temp_dir().join(format!("oxiclean_conda_caches_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dirs: Vec<PathBuf> = ["a", "b", "plain"].iter().map(|d| root.join(d)).collect();
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for dir in &dirs[..2] {
+        std::fs::write(dir.join("urls.txt"), "").unwrap();
+    }
+
+    let named = dirs
+        .iter()
+        .cloned()
+        .chain([dirs[0].clone(), root.join("absent")]);
+    assert_eq!(writable_conda_caches(named), &dirs[..2]);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// ccache is a pure compiler cache — fully safe to wipe. Just guard that

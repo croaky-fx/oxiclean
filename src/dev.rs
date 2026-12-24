@@ -226,36 +226,61 @@ fn deno_dir_path() -> Root {
     home_join(".cache/deno").map_or(Root::Absent, Root::Dir)
 }
 
-/// Resolve conda's package cache. Tries `conda info --json` and reads the
-/// first entry of `pkgs_dirs`; falls back to `~/.conda/pkgs`.
-fn conda_cache_path() -> Option<PathBuf> {
+/// conda's package caches: every directory in `pkgs_dirs` that `conda clean`
+/// empties, as `conda info --json` names them. Falls back to `~/.conda/pkgs`
+/// when conda does not answer.
+fn conda_cache_paths() -> Vec<PathBuf> {
     if utils::which("conda") {
         if let Some(out) = utils::capture("conda", &["info", "--json"]) {
-            if let Some(p) = parse_conda_pkgs_dir(&out) {
-                return Some(PathBuf::from(p));
+            if let Some(dirs) = parse_conda_pkgs_dirs(&out) {
+                return writable_conda_caches(dirs.into_iter().map(PathBuf::from));
             }
         }
     }
-    home_join(".conda/pkgs")
+    home_join(".conda/pkgs").into_iter().collect()
 }
 
-/// The first entry of `pkgs_dirs` in the JSON that `conda info --json` prints,
-/// or `None` when it is missing, empty or not a string, and the caller falls
-/// back.
+/// The package caches among `dirs` that conda would clean: the ones it can
+/// write to, which to conda means that their `urls.txt` can be opened for
+/// writing (nothing is written here). A directory named twice counts once.
+fn writable_conda_caches(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    dirs.into_iter()
+        .filter(|dir| {
+            let urls = dir.join("urls.txt");
+            urls.is_file() && std::fs::OpenOptions::new().append(true).open(urls).is_ok()
+        })
+        .filter(|dir| seen.insert(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone())))
+        .collect()
+}
+
+/// What the package caches come to together.
+fn conda_size(dirs: &[PathBuf]) -> u64 {
+    dirs.iter().map(|dir| utils::dir_size(dir)).sum()
+}
+
+/// The entries of `pkgs_dirs` in the JSON that `conda info --json` prints, or
+/// `None` when it is missing or empty, or one of them is not a path, and the
+/// caller falls back.
 ///
 /// Read as JSON, not searched for between quotes: conda is Python, and Python's
 /// `json.dumps` writes every non-ASCII character as an escape unless told not
-/// to (`/home/محمد/.conda/pkgs` for a home directory in
+/// to (`/home/\u0645\u062d\u0645\u062f/.conda/pkgs` for a home directory in
 /// Arabic), so what lay between the quotes was text that is not the path. Only
 /// the first value is read, so whatever a wrapper prints after it is not held
 /// against it.
-fn parse_conda_pkgs_dir(json: &str) -> Option<String> {
+fn parse_conda_pkgs_dirs(json: &str) -> Option<Vec<String>> {
     let info: serde_json::Value = serde_json::Deserializer::from_str(json)
         .into_iter::<serde_json::Value>()
         .next()?
         .ok()?;
-    let first = info.get("pkgs_dirs")?.as_array()?.first()?.as_str()?;
-    (!first.is_empty()).then(|| first.to_owned())
+    let dirs = info
+        .get("pkgs_dirs")?
+        .as_array()?
+        .iter()
+        .map(|dir| dir.as_str().filter(|d| !d.is_empty()).map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    (!dirs.is_empty()).then_some(dirs)
 }
 
 /// ccache cache directory. Reads `CCACHE_DIR` env var, falls back to `~/.cache/ccache`.
@@ -533,15 +558,19 @@ fn scan_poetry() -> Vec<DevCache> {
 }
 
 fn scan_conda() -> Vec<DevCache> {
-    one(scan_simple(
-        "conda",
-        needs_tool(
-            "conda",
-            "conda",
-            conda_cache_path().map_or(Root::Absent, Root::Dir),
-        ),
-        "safe",
-    ))
+    if !utils::which("conda") {
+        // Only says that there is a cache which conda would have to clean.
+        let root = home_join(".conda/pkgs").map_or(Root::Absent, Root::Dir);
+        needs_tool("conda", "conda", root);
+        return Vec::new();
+    }
+    let size = conda_size(&conda_cache_paths());
+    one((size > 0).then_some(DevCache {
+        name: "conda",
+        size,
+        needs_redownload: false,
+        note: "safe",
+    }))
 }
 
 // ── C/C++ ──
@@ -1200,10 +1229,9 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
         }
 
         "conda" => {
-            let before = c.size;
+            let dirs = conda_cache_paths();
             run_tool(c, "conda", &["clean", "--all", "--yes"]);
-            let after = conda_cache_path().map(|p| utils::dir_size(&p)).unwrap_or(0);
-            before.saturating_sub(after)
+            c.size.saturating_sub(conda_size(&dirs))
         }
 
         // ── C/C++ ──
