@@ -5,6 +5,10 @@
 ### Added
 - On a terminal, `--cache` counts the files as it measures them, so a large cache
   on a slow disk does not look like a hang.
+- `--dev` empties rustup's `tmp`, where interrupted installs leave their files.
+  It is left alone while rustup is running.
+- `--dev --deep` removes the packages `npx` has fetched, except those a running
+  program uses.
 
 ### Changed
 - `--dev` finds conda's package caches without starting conda, which can take 25

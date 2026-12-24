@@ -94,7 +94,8 @@ $ oxiclean -A -y
 - Node ecosystem: npm, yarn (classic + berry), pnpm, bun, deno (what it downloads and
   builds; the data your scripts store stays)
 - Python: pip, uv, pipenv, poetry (cache only — your virtualenvs stay), conda (`conda clean`, never your envs)
-- Rust: cargo registry + git checkouts (your installed binaries in `~/.cargo/bin` are never touched)
+- Rust: cargo registry + git checkouts (your installed binaries in `~/.cargo/bin` are never touched),
+  and what interrupted installs left in rustup's `tmp` (your toolchains stay)
 - Go modules
 - Ruby gems (old versions), PHP composer, Gradle caches, Maven (what it downloaded;
   artifacts you installed yourself with `mvn install` are kept)
@@ -102,7 +103,10 @@ $ oxiclean -A -y
 
 These need `--deep`, because the next build has to download, compile or install again
 what they hold: yarn berry's global cache, Go modules, Gradle, Maven, NuGet, ccache,
-old gem versions, and cargo's registry cache and git db.
+old gem versions, cargo's registry cache and git db, and the packages `npx` has fetched.
+
+While rustup is running its `tmp` is left alone, and so is an `npx` package that a
+running program uses, such as an MCP server.
 
 It handles **50+ distributions** across 10 package manager families. If you're on something obscure it doesn't know, it'll still clean the universal stuff (cache, trash, journal, Flatpak, Snap) without complaining.
 
@@ -304,8 +308,8 @@ entry of `OXICLEAN_KEEP` and what it comes to.
 the names are its operations: `cache`, `packages`, `orphans`, `aur`, `flatpak`, `snap`,
 `journal`, `trash` and `coredumps`. With `--dev` they are its tools: `npm`, `yarn`,
 `bun`, `pnpm`, `deno`, `pip`, `uv`, `pipenv`, `poetry`, `conda`, `ccache`, `nuget`,
-`cargo`, `go`, `gem`, `composer`, `gradle` and `maven`. A tool is left out whole, before
-anything of it is looked at: `yarn` is both of yarn's caches, `cargo` all four of
+`cargo`, `rustup`, `go`, `gem`, `composer`, `gradle` and `maven`. A tool is left out whole, before
+anything of it is looked at: `npm` covers npx's packages too, `yarn` is both of yarn's caches, `cargo` all four of
 cargo's.
 
 ```bash
@@ -534,7 +538,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 616 unit tests, the 149 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 619 unit tests, the 153 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 

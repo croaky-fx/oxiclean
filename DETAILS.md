@@ -23,7 +23,8 @@ unit test that fails loudly if a refactor breaks it.
 | pnpm store | Hardlinked into every `node_modules` on the disk. Deleting the directory silently breaks every project you have, so `pnpm store prune` is used instead. |
 | `~/.cache/pypoetry/virtualenvs` | Your environments. Only the download `cache/` is cleaned. |
 | `~/.gradle/wrapper` | Holds the actual Gradle distributions. Only `caches/` goes. |
-| `~/.npm/lib/node_modules` | Globally installed packages. Only `_cacache/` goes. |
+| `~/.npm/lib/node_modules` | Globally installed packages. Under `~/.npm`, only `_cacache/` and, with `--deep`, `_npx/` are cleaned. |
+| rustup's `tmp/` and `_npx/` entries in use | rustup is at work when a process is rustup, or one of its proxies, with the same home, or has a file in `tmp/` open. An `npx` entry is in use when a process runs from it, works in it, has a file of it open or names it in its arguments or environment, or while npm is installing into it. Read from `/proc` just before anything is removed. |
 | `~/.cache/deno/location_data` | The localStorage and the default KV database of the Deno scripts you ran. No download brings them back, and `deno clean` removes them along with the cache, so `--dev` does not run it. It empties `deps`, `gen` and `npm` only. |
 | `~/.cache/aura/snapshots` | Package restore points that `aura -B` restores from — state, not cache. `hashes/` (build bookkeeping) is kept for the same reason. |
 | Maven artifacts installed on this machine | `mvn install` and `install:install-file` put things in `~/.m2/repository` that exist nowhere else. Maven records where it fetched each version (`_remote.repositories`), and only a version whose record names a repository for every file is removed. No record, a record that cannot be trusted, files it does not list: kept, and counted in one line. |
@@ -276,7 +277,7 @@ no gain.
   it is judged (below), so a link cannot launder a target.
 - **Roots from the environment.** `XDG_CACHE_HOME`, `UV_CACHE_DIR`, `DENO_DIR`,
   `CCACHE_DIR`, `GOMODCACHE`, `GOPATH`, `PIP_CACHE_DIR`, `COMPOSER_CACHE_DIR`,
-  `NUGET_PACKAGES` (and Gentoo's `DISTDIR`, which portage reads from the
+  `NUGET_PACKAGES`, `RUSTUP_HOME` (and Gentoo's `DISTDIR`, which portage reads from the
   environment before `make.conf`) name directories that are emptied, by oxiclean or
   by a tool it starts. `roots::check` is the gate they pass. It resolves links
   first, so a link cannot launder a target, and refuses what can never be a cache:
@@ -637,6 +638,7 @@ oxiclean/
     ├── keep.rs     # --keep and OXICLEAN_KEEP: what --cache is asked to keep
     ├── mounts.rs   # What is mounted where (/proc/self/mountinfo)
     ├── roots.rs    # Which directories may be emptied
+    ├── running.rs  # What running programs are using, read from /proc
     ├── skip.rs     # --skip and OXICLEAN_SKIP: what a run leaves out
     ├── update.rs   # Self-update (--update): GitHub check, signature, swap
     ├── utils.rs    # Command execution, trusted resolution, file ops
@@ -655,7 +657,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-616 unit tests, 62 tests of the command line (`tests/cli_test.rs`) and 87 that run
+619 unit tests, 62 tests of the command line (`tests/cli_test.rs`) and 91 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:

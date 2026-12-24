@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use crate::mounts::Mounts;
 use crate::roots;
+use crate::running;
 use crate::utils;
 
 // ─── Display ─────────────────────────────────────────
@@ -63,6 +64,7 @@ pub(crate) const MOVABLE_CACHES: &[&str] = &[
     "PIP_CACHE_DIR",
     "COMPOSER_CACHE_DIR",
     "NUGET_PACKAGES",
+    "RUSTUP_HOME",
 ];
 
 // ─── Path helpers ────────────────────────────────────
@@ -676,7 +678,7 @@ type Scan = fn() -> Vec<DevCache>;
 /// The tools `--dev` cleans, under the names that `--skip` knows them by, in the
 /// order of the summary. A tool is skipped whole and before it is looked at, so
 /// nothing of it is measured, and nothing is said about it.
-const TOOLS: [(&str, Scan); 18] = [
+const TOOLS: [(&str, Scan); 19] = [
     ("npm", scan_npm),
     ("yarn", scan_yarn),
     ("bun", scan_bun),
@@ -690,6 +692,7 @@ const TOOLS: [(&str, Scan); 18] = [
     ("ccache", scan_ccache),
     ("nuget", scan_nuget),
     ("cargo", scan_cargo),
+    ("rustup", scan_rustup),
     ("go", scan_go),
     ("gem", scan_gem),
     ("composer", scan_composer),
@@ -725,7 +728,64 @@ fn one(cache: Option<DevCache>) -> Vec<DevCache> {
 // ── Node ecosystem ──
 
 fn scan_npm() -> Vec<DevCache> {
-    one(scan_simple("npm", home_join(".npm/_cacache"), "safe"))
+    let cache = scan_simple("npm", home_join(".npm/_cacache"), "safe");
+    cache.into_iter().chain(scan_npx()).collect()
+}
+
+/// The directories of npx's cache, one for each command it has fetched.
+fn npx_entries() -> Vec<PathBuf> {
+    let Some(root) = home_join(".npm/_npx").filter(|root| !is_link(root)) else {
+        return Vec::new();
+    };
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Whether npm is installing into this entry: it touches `concurrency.lock` for
+/// as long as it does, and takes a lock a minute old to have been left behind.
+fn npx_is_installing(entry: &Path) -> bool {
+    std::fs::metadata(entry.join("concurrency.lock"))
+        .and_then(|lock| lock.modified())
+        .is_ok_and(|at| at.elapsed().map_or(true, |age| age.as_secs() < 60))
+}
+
+/// The npx entries that no running program uses, and how many one does. An MCP
+/// server or a tool started with `npx` runs from its entry for as long as it
+/// lives. Without the list of processes, every entry counts as used.
+fn idle_npx_entries() -> (Vec<PathBuf>, usize) {
+    let entries = npx_entries();
+    let all = entries.len();
+    let Ok(processes) = running::processes() else {
+        return (Vec::new(), all);
+    };
+    let idle: Vec<PathBuf> = entries
+        .into_iter()
+        .filter(|entry| !npx_is_installing(entry))
+        .filter(|entry| !processes.iter().any(|process| process.refers_to(entry)))
+        .collect();
+    let used = all - idle.len();
+    (idle, used)
+}
+
+fn scan_npx() -> Option<DevCache> {
+    let (idle, used) = idle_npx_entries();
+    if used > 0 {
+        utils::skip(&format!(
+            "npx: {used} cached package(s) used by a running program — left alone"
+        ));
+    }
+    let size: u64 = idle.iter().map(|entry| utils::dir_size(entry)).sum();
+    (size > 0).then_some(DevCache {
+        name: "npx",
+        size,
+        needs_redownload: true,
+        note: "re-download on next npx run",
+    })
 }
 
 fn scan_yarn() -> Vec<DevCache> {
@@ -897,6 +957,136 @@ fn scan_cargo() -> Vec<DevCache> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Where rustup keeps what it is working on. `settings.toml` is what says that
+/// the directory is rustup's.
+fn rustup_tmp_path() -> Root {
+    let (label, home) = match std::env::var_os("RUSTUP_HOME").filter(|v| !v.is_empty()) {
+        Some(set) => (
+            Some(format!("RUSTUP_HOME={}", set.to_string_lossy())),
+            PathBuf::from(set),
+        ),
+        None => match home_join(".rustup") {
+            Some(home) => (None, home),
+            None => return Root::Absent,
+        },
+    };
+    let tmp = home.join("tmp");
+    if !home.join("settings.toml").is_file() || is_link(&tmp) || !tmp.is_dir() {
+        return Root::Absent;
+    }
+    match label {
+        Some(label) => env_root(&label, tmp),
+        None => Root::Dir(tmp),
+    }
+}
+
+/// Whether rustup is at work on the directory that `tmp` is in. Released
+/// versions of rustup take no lock, so this looks at the processes: a rustup,
+/// or a proxy that is still one (installing a toolchain before it runs it),
+/// whose home is this one, or anything that has a file in `tmp` open.
+fn rustup_is_busy(tmp: &Path) -> bool {
+    let Ok(processes) = running::processes() else {
+        return true;
+    };
+    let Some(home) = tmp.parent().and_then(|h| std::fs::canonicalize(h).ok()) else {
+        return true;
+    };
+    let binary = utils::which_path("rustup")
+        .or_else(|| home_join(".cargo/bin/rustup").filter(|p| p.is_file()));
+    processes.iter().any(|process| {
+        if process.refers_to(tmp) {
+            return true;
+        }
+        if !process.is_program("rustup", binary.as_deref()) {
+            return false;
+        }
+        let Some(environment) = process.environment() else {
+            return false;
+        };
+        let var = |name: &str| {
+            environment
+                .iter()
+                .find(|(key, value)| key == name && !value.is_empty())
+                .map(|(_, value)| PathBuf::from(value))
+        };
+        var("RUSTUP_HOME")
+            .or_else(|| var("HOME").map(|h| h.join(".rustup")))
+            .and_then(|theirs| std::fs::canonicalize(theirs).ok())
+            .is_some_and(|theirs| theirs == home)
+    })
+}
+
+/// What an install that was interrupted leaves in rustup's `tmp`. rustup
+/// empties it itself, but only at the end of a plain `rustup update`.
+fn scan_rustup() -> Vec<DevCache> {
+    let Some(tmp) = reported(rustup_tmp_path()).filter(|tmp| has_entries(tmp)) else {
+        return Vec::new();
+    };
+    if rustup_is_busy(&tmp) {
+        utils::skip("rustup: it is running, so its tmp was left alone");
+        return Vec::new();
+    }
+    one(scan_simple("rustup tmp", Some(tmp), "safe (leftovers)"))
+}
+
+/// Remove `entries`, which were listed before anything was asked about who uses
+/// them, so that what a program makes from now on is not among them.
+fn remove_listed(shown: &str, entries: &[PathBuf]) -> u64 {
+    let mounts = match Mounts::read() {
+        Ok(mounts) => mounts,
+        Err(why) => {
+            utils::error(&format!(
+                "Could not read the list of mounts ({why}), so {shown} was left alone"
+            ));
+            return 0;
+        }
+    };
+    let mut emptied = utils::Emptied::default();
+    for entry in entries {
+        // The mounts are listed by their real paths.
+        let Ok(real) = std::fs::canonicalize(entry) else {
+            continue;
+        };
+        let Ok(md) = std::fs::symlink_metadata(entry) else {
+            continue;
+        };
+        let size = if md.is_dir() {
+            utils::dir_size_removable(&real, &mounts)
+        } else {
+            utils::footprint_of(&md)
+        };
+        let path = if md.is_symlink() { entry.clone() } else { real };
+        emptied.add(
+            &path,
+            size,
+            utils::remove_entry(&path, md.is_dir(), &mounts),
+        );
+    }
+    emptied.mention_left();
+    if let Some(complaint) = emptied.complaint(Path::new(shown)) {
+        utils::error(&complaint);
+    }
+    emptied.freed
+}
+
+fn clean_npx() -> u64 {
+    remove_listed("~/.npm/_npx", &idle_npx_entries().0)
+}
+
+fn clean_rustup_tmp(tmp: &Path) -> u64 {
+    let entries: Vec<PathBuf> = std::fs::read_dir(tmp)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    if rustup_is_busy(tmp) {
+        utils::skip("rustup: it is running, so its tmp was left alone");
+        return 0;
+    }
+    remove_listed(&tmp.display().to_string(), &entries)
 }
 
 // ── Go ──
@@ -1364,6 +1554,7 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
             .as_deref()
             .map(clean_dir_contents)
             .unwrap_or(0),
+        "npx" => clean_npx(),
         "yarn (classic)" => home_join(".cache/yarn")
             .as_deref()
             .map(clean_dir_contents)
@@ -1460,6 +1651,12 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
         "cargo git/db" => home_join(".cargo/git/db")
             .as_deref()
             .map(clean_dir_contents)
+            .unwrap_or(0),
+
+        "rustup tmp" => rustup_tmp_path()
+            .dir()
+            .as_deref()
+            .map(clean_rustup_tmp)
             .unwrap_or(0),
 
         // ── Go ──

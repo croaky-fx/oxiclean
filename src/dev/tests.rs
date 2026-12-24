@@ -901,7 +901,7 @@ fn test_the_tools_are_known_by_the_names_the_help_gives_them() {
         names,
         [
             "npm", "yarn", "bun", "pnpm", "deno", "pip", "uv", "pipenv", "poetry", "conda",
-            "ccache", "nuget", "cargo", "go", "gem", "composer", "gradle", "maven"
+            "ccache", "nuget", "cargo", "rustup", "go", "gem", "composer", "gradle", "maven"
         ]
     );
     assert!(names.iter().all(|name| is_tool(name)));

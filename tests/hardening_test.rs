@@ -3528,3 +3528,148 @@ fn test_root_runs_no_tool_from_a_path_entry_that_others_can_change() {
     assert_eq!(part("log of only open"), "", "{shown}");
     remove_unmounted(&work);
 }
+
+// ── --dev: rustup's tmp and npx's cache ──
+
+/// A shell that says it is up and then waits, standing in for a program that
+/// is running. Dropping it ends it.
+struct Running(std::process::Child);
+
+impl Running {
+    fn new(command: &mut Command) -> Self {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let mut child = command
+            .args(["-c", "echo up; read line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        Running(child)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// A rustup home with what an interrupted install leaves, and a toolchain.
+fn rustup_home(dir: &Path) {
+    fs::create_dir_all(dir.join("tmp/abc_dir")).unwrap();
+    fs::write(dir.join("tmp/abc_dir/rustc"), vec![7u8; 8192]).unwrap();
+    fs::write(dir.join("tmp/def_file"), b"manifest").unwrap();
+    fs::create_dir_all(dir.join("toolchains/stable/bin")).unwrap();
+    fs::write(dir.join("toolchains/stable/bin/rustc"), b"rustc").unwrap();
+    fs::write(dir.join("settings.toml"), b"version = \"12\"").unwrap();
+}
+
+/// A running program called `rustup` whose home directory is `home`.
+fn running_rustup(sb: &Sandbox, home: &Path) -> Running {
+    use std::os::unix::process::CommandExt;
+    let link = sb.root.join("rustup");
+    if !link.exists() {
+        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+    }
+    Running::new(Command::new(&link).arg0("sh").env_clear().env("HOME", home))
+}
+
+#[test]
+fn dev_empties_rustups_tmp_and_nothing_else_of_it() {
+    let sb = Sandbox::new("rustup_tmp");
+    let dir = sb.home.join(".rustup");
+    rustup_home(&dir);
+    // Someone else's rustup, at work on a home of its own, is no reason to wait.
+    let _other = running_rustup(&sb, &sb.root.join("other"));
+
+    let out = report(&sb.oxiclean(&["--dev", "--yes"]).output().unwrap());
+
+    assert_eq!(entries(&dir.join("tmp")), 0, "{out}");
+    assert!(dir.join("toolchains/stable/bin/rustc").is_file(), "{out}");
+    assert!(dir.join("settings.toml").is_file(), "{out}");
+    sb.cleanup();
+}
+
+#[test]
+fn dev_leaves_rustups_tmp_while_rustup_runs() {
+    let sb = Sandbox::new("rustup_busy");
+    let dir = sb.home.join(".rustup");
+    rustup_home(&dir);
+    let _rustup = running_rustup(&sb, &sb.home);
+
+    let out = report(&sb.oxiclean(&["--dev", "--yes"]).output().unwrap());
+
+    assert!(dir.join("tmp/abc_dir/rustc").is_file(), "{out}");
+    assert!(dir.join("tmp/def_file").is_file(), "{out}");
+    assert!(out.contains("rustup: it is running"), "{out}");
+    sb.cleanup();
+}
+
+#[test]
+fn dev_cleans_the_tmp_of_the_rustup_home_it_is_told() {
+    let sb = Sandbox::new("rustup_home_var");
+    let told = sb.home.join("toolkits/rustup");
+    rustup_home(&told);
+    // A `tmp` in a directory that is not rustup's is not rustup's `tmp`.
+    let plain = sb.home.join(".rustup/tmp/keep");
+    fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    fs::write(&plain, b"not rustup's").unwrap();
+
+    let out = report(&sb.oxiclean(&["--dev", "--yes"]).output().unwrap());
+    assert!(plain.is_file(), "{out}");
+    assert!(told.join("tmp/def_file").is_file(), "{out}");
+
+    let out = report(
+        &sb.oxiclean(&["--dev", "--yes"])
+            .env("RUSTUP_HOME", &told)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(entries(&told.join("tmp")), 0, "{out}");
+    assert!(plain.is_file(), "{out}");
+    sb.cleanup();
+}
+
+#[test]
+fn dev_deep_removes_only_the_npx_packages_nothing_is_running_from() {
+    let sb = Sandbox::new("npx");
+    let cache = sb.home.join(".npm/_npx");
+    for name in ["idle", "served", "installing"] {
+        fs::create_dir_all(cache.join(name).join("node_modules/.bin")).unwrap();
+        fs::write(
+            cache.join(name).join("node_modules/pkg.js"),
+            vec![7u8; 8192],
+        )
+        .unwrap();
+    }
+    fs::create_dir(cache.join("installing/concurrency.lock")).unwrap();
+    // What `npx` gives everything it starts.
+    let _server = Running::new(Command::new("/bin/sh").env_clear().env(
+        "PATH",
+        format!(
+            "{}:/usr/bin",
+            cache.join("served/node_modules/.bin").display()
+        ),
+    ));
+
+    let out = report(&sb.oxiclean(&["--dev", "--yes"]).output().unwrap());
+    for name in ["idle", "served", "installing"] {
+        assert!(cache.join(name).is_dir(), "no --deep, {name}: {out}");
+    }
+
+    let out = report(&sb.oxiclean(&["--dev", "--deep", "--yes"]).output().unwrap());
+    assert!(!cache.join("idle").exists(), "{out}");
+    assert!(cache.join("served/node_modules/pkg.js").is_file(), "{out}");
+    assert!(
+        cache.join("installing/node_modules/pkg.js").is_file(),
+        "{out}"
+    );
+    assert!(out.contains("running program"), "{out}");
+    sb.cleanup();
+}

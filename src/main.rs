@@ -7,6 +7,7 @@ mod fixture;
 mod keep;
 mod mounts;
 mod roots;
+mod running;
 mod skip;
 #[cfg(test)]
 mod testdir;
@@ -136,7 +137,7 @@ struct Cli {
     /// Leave things out of the run (comma-separated). With --all: cache,
     /// packages, orphans, aur, flatpak, snap, journal, trash, coredumps. With
     /// --dev: npm, yarn, bun, pnpm, deno, pip, uv, pipenv, poetry, conda, ccache,
-    /// nuget, cargo, go, gem, composer, gradle, maven. Added to the names in the
+    /// nuget, cargo, rustup, go, gem, composer, gradle, maven. Added to the names in the
     /// environment variable OXICLEAN_SKIP, of which a run uses those that suit it.
     #[arg(long, value_name = "NAMES", value_delimiter = ',')]
     skip: Vec<String>,
