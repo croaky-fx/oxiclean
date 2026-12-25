@@ -27,6 +27,8 @@
   `symlink`, and leaves conda's unpacked packages alone when symlinks are on and
   conda is older than 26.9. Cleaning them broke the environments that link into
   the cache.
+- `--cache` keeps the models that `HF_HOME` or `HF_HUB_CACHE` puts in the cache
+  when the cache directory is a link and the variable names where it leads.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,

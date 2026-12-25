@@ -741,8 +741,16 @@ fn protected_names(
             .filter(|h| aur_running || h.clean.is_none())
             .map(|h| h.bin.to_string()),
     );
-    for place in hf_places {
-        if let Some(entry) = entry_holding(cache_base, place) {
+    // The cache or the model directory may be reached through a link, so both
+    // are read as they are written and as they really are.
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let real_base = real(cache_base);
+    for place in hf_places.iter().filter(|p| Path::new(p).is_absolute()) {
+        let as_written = entry_holding(cache_base, place);
+        let as_it_is = real(Path::new(place))
+            .to_str()
+            .and_then(|p| entry_holding(&real_base, p));
+        for entry in as_written.into_iter().chain(as_it_is) {
             if !names.contains(&entry) {
                 names.push(entry);
             }

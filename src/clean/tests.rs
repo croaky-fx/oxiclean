@@ -842,6 +842,21 @@ fn test_partition_keeps_application_state_and_model_weights() {
 }
 
 #[test]
+fn test_hf_home_is_found_in_a_cache_reached_through_a_link() {
+    let tmp = TestDir::new("hf_linked_cache");
+    let real = tmp.join("disk/cache");
+    std::fs::create_dir_all(real.join("models-hf/hub")).unwrap();
+    let base = tmp.join("home/.cache");
+    std::fs::create_dir_all(tmp.join("home")).unwrap();
+    std::os::unix::fs::symlink(&real, &base).unwrap();
+    for place in [real.join("models-hf"), base.join("models-hf")] {
+        let places = [place.to_str().unwrap().to_string()];
+        let names = protected_names(&base, &[], false, &places);
+        assert!(names.contains(&"models-hf".to_string()), "{place:?}");
+    }
+}
+
+#[test]
 fn test_hf_home_relocation_inside_cache_base_is_protected() {
     // If HF_HOME points at a non-default directory *inside* the cache base,
     // the top-level entry that holds it is protected too.
