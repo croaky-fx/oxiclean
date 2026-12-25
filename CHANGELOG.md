@@ -29,6 +29,8 @@
   the cache.
 - `--cache` keeps the models that `HF_HOME` or `HF_HUB_CACHE` puts in the cache
   when the cache directory is a link and the variable names where it leads.
+- `--trash` and `--aur` empty nothing through a link. A `~/.Trash` or an aura
+  `builds` that pointed somewhere else had that place emptied.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,

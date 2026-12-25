@@ -2001,6 +2001,15 @@ pub fn rm_contents(path: &Path) -> u64 {
 /// [`rm_contents`] with the list of mounts handed in, so that a test can say
 /// what is mounted where.
 fn rm_contents_with(path: &Path, mounts: io::Result<Mounts>) -> u64 {
+    // What a link leads to was not measured, and may not be a cache or trash at
+    // all: `~/.Trash` or a helper's `builds` pointed somewhere else.
+    if fs::symlink_metadata(path).is_ok_and(|md| md.is_symlink()) {
+        skip(&format!(
+            "{} is a link, so what it leads to was left alone",
+            path.display()
+        ));
+        return 0;
+    }
     // The mounts are listed by their real paths, so the paths below must be real
     // too: `/home` is a link to `/var/home` on Fedora Silverblue.
     let root = match fs::canonicalize(path) {

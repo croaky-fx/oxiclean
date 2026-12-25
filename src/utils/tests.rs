@@ -914,6 +914,17 @@ fn test_what_one_entry_frees_is_its_blocks_unless_it_has_another_name() {
 }
 
 #[test]
+fn test_rm_contents_empties_nothing_through_a_link() {
+    let tmp = TestDir::new("rm_through_link");
+    let (kept, link) = (tmp.join("kept"), tmp.join("link"));
+    fs::create_dir(&kept).unwrap();
+    fs::write(kept.join("file"), b"data").unwrap();
+    std::os::unix::fs::symlink(&kept, &link).unwrap();
+    assert_eq!(rm_contents(&link), 0);
+    assert!(kept.join("file").is_file());
+}
+
+#[test]
 fn test_rm_contents_empty() {
     let test_dir = TestDir::new("rm_empty");
     assert_eq!(rm_contents(&test_dir), 0);

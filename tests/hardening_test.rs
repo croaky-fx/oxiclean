@@ -3673,3 +3673,22 @@ fn dev_deep_removes_only_the_npx_packages_nothing_is_running_from() {
     assert!(out.contains("running program"), "{out}");
     sb.cleanup();
 }
+
+#[test]
+fn trash_leaves_what_a_linked_trash_directory_leads_to() {
+    let sb = Sandbox::new("trash_link");
+    let documents = sb.home.join("Documents");
+    let files = sb.home.join(".local/share/Trash/files");
+    fs::create_dir_all(&documents).unwrap();
+    fs::create_dir_all(&files).unwrap();
+    fs::write(documents.join("letter"), "x").unwrap();
+    fs::write(files.join("old"), "x").unwrap();
+    std::os::unix::fs::symlink(&documents, sb.home.join(".Trash")).unwrap();
+
+    let out = report(&sb.oxiclean(&["--trash", "--yes"]).output().unwrap());
+
+    assert!(documents.join("letter").is_file(), "{out}");
+    assert!(!files.join("old").exists(), "{out}");
+    assert!(out.contains("is a link"), "{out}");
+    sb.cleanup();
+}
