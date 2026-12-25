@@ -400,7 +400,7 @@ fn main() {
             );
             std::process::exit(2);
         }
-        std::process::exit(update::run(cli.yes));
+        std::process::exit(update::run(cli.yes, cli.dry_run));
     }
 
     let skip = match skip_list(&cli, &utils::env_text) {

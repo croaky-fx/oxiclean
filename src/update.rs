@@ -1160,7 +1160,7 @@ fn explain(e: &UpdateError, doing: &str) -> String {
 }
 
 /// Run the `--update` flow. Returns a process exit code.
-pub fn run(yes: bool) -> i32 {
+pub fn run(yes: bool, dry_run: bool) -> i32 {
     let current = env!("CARGO_PKG_VERSION");
 
     let exe = match std::env::current_exe().and_then(|p| p.canonicalize()) {
@@ -1224,6 +1224,11 @@ pub fn run(yes: bool) -> i32 {
         for line in news_block(&news_for(&plan, current)) {
             utils::plain(&line);
         }
+    }
+
+    if dry_run {
+        utils::info(&format!("[DRY RUN] Would upgrade to {}", plan.version));
+        return 0;
     }
 
     if !yes && !utils::confirm(&format!("Upgrade to {}? [y/N]:", plan.version)) {

@@ -31,6 +31,8 @@
   when the cache directory is a link and the variable names where it leads.
 - `--trash` and `--aur` empty nothing through a link. A `~/.Trash` or an aura
   `builds` that pointed somewhere else had that place emptied.
+- `--update --dry-run` says what it would upgrade to and installs nothing. It
+  ignored `--dry-run`.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,
