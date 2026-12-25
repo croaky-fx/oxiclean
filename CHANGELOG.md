@@ -33,6 +33,8 @@
   `builds` that pointed somewhere else had that place emptied.
 - `--update --dry-run` says what it would upgrade to and installs nothing. It
   ignored `--dry-run`.
+- On Gentoo, `--dry-run` says that portage's build leftovers would be cleared.
+  It only said that the package cache would be cleaned.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,

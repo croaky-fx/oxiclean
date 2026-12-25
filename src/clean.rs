@@ -1227,6 +1227,10 @@ pub fn pkg_cache(
             distro.pkg_manager(),
             if deep { " (deep)" } else { "" }
         ));
+        // Portage's build tmp is emptied too, which is worth a line of its own.
+        if *distro == Distro::Gentoo {
+            clean_portage_tmp(true);
+        }
         return 0;
     }
 

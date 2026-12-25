@@ -3116,6 +3116,28 @@ fn test_a_distdir_that_is_a_system_directory_is_refused_and_left_alone() {
 }
 
 #[test]
+fn test_a_dry_run_on_gentoo_names_the_build_leftovers() {
+    let (machine, _) = gentoo_machine("gentoo_dry_run");
+    machine.take_from_the_real_one(&["mkdir"]);
+    // A /var/tmp of the machine's own, with what a failed build left in it.
+    machine.also(
+        "\"$M\" -t tmpfs tmpfs /var/tmp\n\
+         if [ -d /etc/portage ]; then \"$M\" -t tmpfs tmpfs /etc/portage; fi\n\
+         mkdir -p /var/tmp/portage/app-misc\n\
+         echo source > /var/tmp/portage/app-misc/hello.c\n",
+    );
+    let Some(out) = machine.run(&["--packages", "--dry-run"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains("Would clear failed-build leftovers in /var/tmp/portage"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn test_a_distdir_that_is_not_there_is_nothing_to_clean() {
     let (machine, distdir) = gentoo_machine("gentoo_no_distdir");
     let Some(out) = machine.run(&["--packages", "--deep", "--json"], "") else {
