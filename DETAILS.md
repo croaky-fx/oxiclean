@@ -170,7 +170,9 @@ that changes, not only oxiclean's own lookup.
 
 - **Kept**, in their order: entries that are absolute, exist, are directories and
   can be changed by root alone — owner root, not writable by group or others. A
-  link is followed, as the lookup follows it.
+  link is followed once, and the directory it led to takes its place in `PATH`,
+  so pointing the link elsewhere afterwards changes nothing. `HOME` is followed
+  the same way.
 - **Dropped without a word:** relative or empty entries (a shell reads them as the
   current directory), entries that do not exist, entries that are not directories.
 - **Dropped and named**, in a single warning under the banner: directories that

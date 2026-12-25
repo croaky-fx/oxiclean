@@ -43,6 +43,9 @@
 - A variable that names a folder inside `~/.config` (or `XDG_CONFIG_HOME`),
   `~/.docker` or `~/.azure` as a cache is refused: applications keep their
   logins and settings there.
+- Run as root, a `PATH` entry or a `HOME` that is a link is followed once and
+  the directory it led to is used. A link pointed elsewhere after it was checked
+  was followed again.
 
 ## [1.11.0] - 2026-12-22
 

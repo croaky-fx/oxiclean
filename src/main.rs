@@ -371,6 +371,7 @@ fn main() {
     // (`utils::drop_env_unsafe_for_root`), and before anything is started, so that
     // nothing starts with them.
     let left_out_of_path = utils::harden_path_for_root();
+    utils::pin_home_for_root();
     let dropped_env = utils::drop_env_unsafe_for_root();
 
     // The doctor looks and says. It runs after the environment is hardened, so it

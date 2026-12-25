@@ -193,7 +193,7 @@ pub fn harden_path_for_root() -> Vec<PathBuf> {
     let Some(path) = env::var_os("PATH") else {
         return Vec::new();
     };
-    match harden_path_with(is_root(), &path, look_at_dir) {
+    match harden_path_with(is_root(), &path, where_it_leads, look_at_dir) {
         Some((kept, left_out)) => {
             env::set_var("PATH", kept);
             left_out
@@ -202,12 +202,40 @@ pub fn harden_path_for_root() -> Vec<PathBuf> {
     }
 }
 
+/// The directory `path` leads to now. A link that somebody else owns can be
+/// pointed elsewhere after it was looked at, so what is kept and searched is
+/// where it led, not the link. Kept as written when it cannot be followed.
+fn where_it_leads(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// For root, make `HOME` the directory it leads to now, for the same reason
+/// and at the same point as [`harden_path_for_root`].
+pub fn pin_home_for_root() {
+    if let Some(real) = pinned_home(is_root(), home_dir(), where_it_leads) {
+        env::set_var("HOME", real);
+    }
+}
+
+/// What [`pin_home_for_root`] sets `HOME` to, or `None` when it stays.
+fn pinned_home(
+    root: bool,
+    home: Option<String>,
+    resolve: impl FnOnce(&Path) -> PathBuf,
+) -> Option<PathBuf> {
+    let home = PathBuf::from(home.filter(|_| root)?);
+    let real = resolve(&home);
+    (real != home).then_some(real)
+}
+
 /// [`harden_path_for_root`] with what it asks of the machine handed in: whether
-/// root is running, the `PATH`, and `look`, which says what a directory is. The
-/// new `PATH` and the entries to name, or `None` when there is nothing to change.
+/// root is running, the `PATH`, `resolve`, which says where an entry leads, and
+/// `look`, which says what a directory is. The new `PATH` and the entries to
+/// name, or `None` when there is nothing to change.
 fn harden_path_with(
     root: bool,
     path: &OsStr,
+    resolve: impl Fn(&Path) -> PathBuf,
     look: impl Fn(&Path) -> io::Result<(bool, u32, u32)>,
 ) -> Option<(OsString, Vec<PathBuf>)> {
     if !root {
@@ -219,8 +247,9 @@ fn harden_path_with(
         if !entry.is_absolute() {
             continue;
         }
-        match look(&entry) {
-            Ok((true, uid, mode)) if only_root_can_change(uid, mode) => kept.push(entry),
+        let real = resolve(&entry);
+        match look(&real) {
+            Ok((true, uid, mode)) if only_root_can_change(uid, mode) => kept.push(real),
             Ok((true, ..)) => left_out.push(entry),
             Ok((false, ..)) => {}
             Err(why) if why.kind() == io::ErrorKind::NotFound => {}

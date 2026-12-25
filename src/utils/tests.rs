@@ -395,6 +395,36 @@ fn test_a_user_is_never_in_somebody_elses_home() {
 
 // ── Root and $PATH ──
 
+/// For a test whose entries lead nowhere but to themselves.
+fn as_written(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+#[test]
+fn test_root_searches_where_a_link_led_and_not_the_link() {
+    let resolve = |path: &Path| match path.to_str().unwrap() {
+        "/home/u/link" => PathBuf::from("/usr/bin"),
+        _ => path.to_path_buf(),
+    };
+    let look = |dir: &Path| {
+        assert_eq!(dir, Path::new("/usr/bin"));
+        found(true, 0, 0o755)
+    };
+    let (new, left_out) =
+        harden_path_with(true, OsStr::new("/home/u/link"), resolve, look).unwrap();
+    assert_eq!(new, OsString::from("/usr/bin"));
+    assert!(left_out.is_empty());
+
+    let home = Some("/home/u/link".to_string());
+    assert_eq!(
+        pinned_home(true, home.clone(), resolve),
+        Some(PathBuf::from("/usr/bin"))
+    );
+    assert_eq!(pinned_home(false, home, resolve), None);
+    assert_eq!(pinned_home(true, Some("/root".to_string()), resolve), None);
+    assert_eq!(pinned_home(true, None, resolve), None);
+}
+
 #[test]
 fn test_root_keeps_only_the_path_entries_that_root_alone_can_change() {
     let look = |dir: &Path| match dir.to_str().unwrap() {
@@ -411,7 +441,7 @@ fn test_root_keeps_only_the_path_entries_that_root_alone_can_change() {
         "/home/u/.local/bin:/usr/local/bin:/opt/shared/bin:/usr/bin:/opt/open/bin:\
          /srv/tool:/gone/bin:/locked/bin:.::relative/bin",
     );
-    let (new, left_out) = harden_path_with(true, path, look).unwrap();
+    let (new, left_out) = harden_path_with(true, path, as_written, look).unwrap();
     // Root's own stay, in the order they were in.
     assert_eq!(new, OsString::from("/usr/local/bin:/usr/bin"));
     // What is named is what is there and that somebody else can change, or
@@ -433,18 +463,18 @@ fn test_a_users_path_is_not_touched_and_a_safe_one_is_not_rewritten() {
     let never =
         |_: &Path| -> io::Result<(bool, u32, u32)> { panic!("a user's PATH was looked at") };
     let path = OsStr::new("/home/u/.local/bin:/usr/bin");
-    assert_eq!(harden_path_with(false, path, never), None);
+    assert_eq!(harden_path_with(false, path, as_written, never), None);
 
     let roots = |_: &Path| found(true, 0, 0o755);
     let safe = OsStr::new("/usr/local/bin:/usr/bin:/bin");
-    assert_eq!(harden_path_with(true, safe, roots), None);
+    assert_eq!(harden_path_with(true, safe, as_written, roots), None);
 }
 
 #[test]
 fn test_root_with_nothing_left_gets_the_trusted_directories() {
     let theirs = |_: &Path| found(true, 1000, 0o755);
     let path = OsStr::new("/home/u/bin:/home/u/.local/bin");
-    let (new, left_out) = harden_path_with(true, path, theirs).unwrap();
+    let (new, left_out) = harden_path_with(true, path, as_written, theirs).unwrap();
     assert_eq!(new, OsString::from(trusted_path()));
     assert_eq!(left_out.len(), 2);
 
@@ -452,7 +482,7 @@ fn test_root_with_nothing_left_gets_the_trusted_directories() {
     let never = |_: &Path| -> io::Result<(bool, u32, u32)> {
         panic!("an entry that is not absolute was looked at")
     };
-    let (new, left_out) = harden_path_with(true, OsStr::new(""), never).unwrap();
+    let (new, left_out) = harden_path_with(true, OsStr::new(""), as_written, never).unwrap();
     assert_eq!(new, OsString::from(trusted_path()));
     assert!(left_out.is_empty());
 }
