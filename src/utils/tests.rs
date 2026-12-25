@@ -3712,3 +3712,27 @@ fn test_a_checked_directory_that_became_a_link_is_not_swept() {
     assert!(sweep(&kept));
     assert!(ran.get());
 }
+
+#[test]
+fn test_roots_listing_counts_a_file_once_and_only_with_all_its_names() {
+    // One file, one with both its names listed, one with a name elsewhere.
+    let listing = "10 1 8\n11 2 16\n11 2 16\n12 2 32\nnot a line\n";
+    assert_eq!(size_of_listing(listing), (8 + 16) * 512);
+    assert_eq!(size_of_listing(""), 0);
+}
+
+#[test]
+fn test_a_directory_we_cannot_read_hides_from_us() {
+    let tmp = TestDir::new("hides");
+    let (top, link) = (tmp.join("top"), tmp.join("link"));
+    let locked = top.join("category/locked");
+    fs::create_dir_all(&locked).unwrap();
+    assert!(!hides_from_us(&top));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it whatever its mode says, and then nothing is hidden.
+    let closed = fs::read_dir(&locked).is_err();
+    assert_eq!(hides_from_us(&top), closed);
+    std::os::unix::fs::symlink(&top, &link).unwrap();
+    assert!(!hides_from_us(&link));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+}

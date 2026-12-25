@@ -274,6 +274,10 @@ fn unanswered(code: Option<i32>, stdout: &str, stderr: &str) -> String {
 fn clean_portage_tmp(dry_run: bool) -> u64 {
     clear_build_leftovers(
         &roots::Context::from_env(),
+        &Unseen {
+            closed: &utils::hides_from_us,
+            held: &utils::size_as_root,
+        },
         &portage_build_dir(),
         dry_run,
         &|| emerge_builds(utils::current_privilege()),
@@ -281,11 +285,52 @@ fn clean_portage_tmp(dry_run: bool) -> u64 {
     )
 }
 
+/// How a directory that its owner keeps closed is looked into before `sudo`
+/// empties it: whether it is closed to us, and what root finds in it.
+struct Unseen<'a> {
+    closed: &'a dyn Fn(&Path) -> bool,
+    held: &'a dyn Fn(&str) -> Option<u64>,
+}
+
+/// What a sweep came to: whether it went well, and what it freed where that can
+/// be told.
+struct Swept {
+    removed: bool,
+    freed: Option<u64>,
+}
+
+/// Empty `dir` with `remove`, or `None` when there is no file in it. Where part
+/// of it is `closed` to us, what can be seen is not what is there, and `held`
+/// asks root instead.
+fn sweep_measured(
+    dir: &Path,
+    closed: bool,
+    held: &dyn Fn(&str) -> Option<u64>,
+    remove: &dyn Fn(&str) -> bool,
+) -> Option<Swept> {
+    let target = dir.to_string_lossy().into_owned();
+    let measure = || {
+        if closed {
+            held(&target)
+        } else {
+            Some(utils::dir_size(dir))
+        }
+    };
+    let before = measure();
+    if before == Some(0) {
+        return None;
+    }
+    let removed = remove(&target);
+    let freed = before.and_then(|b| measure().map(|a| b.saturating_sub(a)));
+    Some(Swept { removed, freed })
+}
+
 /// The sweep behind [`clean_portage_tmp`], with what it asks of the machine
 /// handed in — the places that are off limits, whether a build is running, and
 /// the removal — so that a test can answer for them.
 fn clear_build_leftovers(
     ctx: &roots::Context,
+    unseen: &Unseen,
     build_dir: &Path,
     dry_run: bool,
     builds: &dyn Fn() -> Builds,
@@ -309,15 +354,23 @@ fn clear_build_leftovers(
     // machine that cannot give one should not complain about a tree with
     // nothing in it.
     let size = utils::dir_size(build_dir);
-    if size == 0 {
+    // Portage keeps each build closed to others, so a run as an ordinary user
+    // sees next to nothing in it. That is not an empty tree.
+    let closed = (unseen.closed)(build_dir);
+    if size == 0 && !closed {
         return 0;
     }
     if dry_run {
+        let size = if closed {
+            "size unknown without root".to_string()
+        } else {
+            utils::format_size(size)
+        };
         // Not asked either: a dry run needs no privileges.
         utils::info(&format!(
             "[DRY RUN] Would clear failed-build leftovers in {} ({}), unless emerge is running",
             build_dir.display(),
-            utils::format_size(size)
+            size
         ));
         return 0;
     }
@@ -352,18 +405,20 @@ fn clear_build_leftovers(
     // `utils::sudo_sweep`). What was freed is what is gone afterwards: a `find`
     // that failed may have removed some of it, and a build started meanwhile
     // adds to it.
-    let target = build_dir.to_string_lossy().into_owned();
-    let removed = remove(&target);
-    let freed = size.saturating_sub(utils::dir_size(build_dir));
-    if removed {
+    let Some(swept) = sweep_measured(build_dir, closed, unseen.held, remove) else {
+        return 0;
+    };
+    if !swept.removed {
+        utils::error(&format!("Could not clear {}", build_dir.display()));
+    } else if let Some(freed) = swept.freed {
         utils::success(&format!(
             "Cleared portage build leftovers ({})",
             utils::format_size(freed).green()
         ));
     } else {
-        utils::error(&format!("Could not clear {}", build_dir.display()));
+        utils::success("Cleared portage build leftovers");
     }
-    freed
+    swept.freed.unwrap_or(0)
 }
 
 /// Resolve the package-cache directory to measure on Fedora/RHEL. dnf5 keeps
@@ -2200,15 +2255,21 @@ pub fn snap(dry_run: bool) -> u64 {
     let mut freed = 0u64;
     let snap_cache = PathBuf::from("/var/lib/snapd/cache");
     if snap_cache.exists() {
-        let size = utils::dir_size(&snap_cache);
-        if size > 0 {
-            let removed = utils::sudo_sweep("/var/lib/snapd/cache", utils::Sweep::Files);
-            let got = size.saturating_sub(utils::dir_size(&snap_cache));
-            freed += got;
-            if removed {
+        // snapd keeps its cache closed to everybody but root.
+        let swept = sweep_measured(
+            &snap_cache,
+            utils::hides_from_us(&snap_cache),
+            &utils::size_as_root,
+            &|dir| utils::sudo_sweep(dir, utils::Sweep::Files),
+        );
+        if let Some(swept) = swept {
+            freed += swept.freed.unwrap_or(0);
+            if !swept.removed {
+                utils::error("Could not clear /var/lib/snapd/cache");
+            } else if let Some(got) = swept.freed {
                 utils::success(&format!("Freed {}", utils::format_size(got).green()));
             } else {
-                utils::error("Could not clear /var/lib/snapd/cache");
+                utils::success("snapd cache cleared");
             }
         }
     }

@@ -1519,6 +1519,57 @@ fn dir_size_against(path: &Path, mounts: &Mounts) -> u64 {
     dir_size_in(&real, mounts)
 }
 
+/// Whether part of `dir` is closed to this process, so that [`dir_size`] of it
+/// is only what could be seen and not what is there. A link is not followed.
+pub fn hides_from_us(dir: &Path) -> bool {
+    if fs::symlink_metadata(dir).is_ok_and(|md| md.is_symlink()) {
+        return false;
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        match fs::read_dir(&dir) {
+            Ok(entries) => stack.extend(
+                entries
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|e| e.path()),
+            ),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => return true,
+            Err(_) => {}
+        }
+    }
+    false
+}
+
+/// What the files below `dir` occupy as root sees them, for a directory that is
+/// closed to us and that root is about to empty. `None` when it could not be
+/// asked.
+pub fn size_as_root(dir: &str) -> Option<u64> {
+    let args = [dir, "-xdev", "-type", "f", "-printf", "%i %n %b\\n"];
+    let answer = elevate_capture(current_privilege(), "find", &args)?;
+    (answer.code == Some(0)).then(|| size_of_listing(&answer.stdout))
+}
+
+/// The sum for lines of `inode links blocks`, counted as [`Footprint`] counts:
+/// a file with a name outside what was listed frees nothing.
+fn size_of_listing(listing: &str) -> u64 {
+    // inode -> (links, names listed, blocks)
+    let mut files = std::collections::HashMap::<u64, (u64, u64, u64)>::new();
+    for line in listing.lines() {
+        let mut fields = line.split(' ').map(str::parse::<u64>);
+        if let (Some(Ok(inode)), Some(Ok(links)), Some(Ok(blocks))) =
+            (fields.next(), fields.next(), fields.next())
+        {
+            files.entry(inode).or_insert((links, 0, blocks)).1 += 1;
+        }
+    }
+    files
+        .values()
+        .filter(|(links, names, _)| names >= links)
+        .map(|(_, _, blocks)| blocks.saturating_mul(512))
+        .sum()
+}
+
 /// What emptying a directory came to.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Emptied {

@@ -1251,6 +1251,7 @@ fn test_the_sweep_deletes_once_root_says_no_build_is_running() {
     let removed = std::cell::RefCell::new(Vec::new());
     clear_build_leftovers(
         &bare_machine(),
+        &in_plain_sight(),
         &build,
         false,
         &|| {
@@ -1269,9 +1270,14 @@ fn test_the_sweep_deletes_once_root_says_no_build_is_running() {
 #[test]
 fn test_the_sweep_leaves_the_tree_alone_while_a_build_is_running() {
     let (_base, build) = leftovers("running");
-    let freed = clear_build_leftovers(&bare_machine(), &build, false, &|| Builds::Running, &|_| {
-        panic!("deleted under a running build")
-    });
+    let freed = clear_build_leftovers(
+        &bare_machine(),
+        &in_plain_sight(),
+        &build,
+        false,
+        &|| Builds::Running,
+        &|_| panic!("deleted under a running build"),
+    );
     assert_eq!(freed, 0);
     assert!(build.join("sys-devel/gcc-13/work/a.o").exists());
 }
@@ -1281,6 +1287,7 @@ fn test_the_sweep_leaves_the_tree_alone_when_nobody_can_say() {
     let (_base, build) = leftovers("unknown");
     let freed = clear_build_leftovers(
         &bare_machine(),
+        &in_plain_sight(),
         &build,
         false,
         &|| Builds::Unknown("pgrep: status 2, nothing printed".to_string()),
@@ -1297,6 +1304,7 @@ fn test_the_sweep_asks_nothing_of_a_tree_with_nothing_in_it() {
     make_dirs(&build);
     let freed = clear_build_leftovers(
         &bare_machine(),
+        &in_plain_sight(),
         &build,
         false,
         &|| panic!("asked about a tree with nothing in it"),
@@ -1310,6 +1318,7 @@ fn test_a_dry_run_asks_nobody_and_deletes_nothing() {
     let (_base, build) = leftovers("dry");
     let freed = clear_build_leftovers(
         &bare_machine(),
+        &in_plain_sight(),
         &build,
         true,
         &|| panic!("a dry run asked root"),
@@ -1327,6 +1336,7 @@ fn test_the_sweep_only_aims_at_a_portage_directory() {
     std::fs::rename(&build, &elsewhere).unwrap();
     let freed = clear_build_leftovers(
         &bare_machine(),
+        &in_plain_sight(),
         &elsewhere,
         false,
         &|| panic!("asked about a directory that is not a portage tree"),
@@ -2531,10 +2541,69 @@ fn test_build_tmp_that_is_a_system_directory_is_not_cleared() {
     machine.system_trees = vec![std::fs::canonicalize(tmp.join("etc")).unwrap()];
     let freed = clear_build_leftovers(
         &machine,
+        &in_plain_sight(),
         &build,
         false,
         &|| panic!("asked about a tree that is off limits"),
         &|_| panic!("emptied a system directory"),
+    );
+    assert_eq!(freed, 0);
+}
+
+/// A tree that reads like any other, so that root is not asked about it.
+fn in_plain_sight() -> Unseen<'static> {
+    Unseen {
+        closed: &|_| false,
+        held: &|_| panic!("asked root to measure a tree that can be read"),
+    }
+}
+
+#[test]
+fn test_a_closed_build_tree_is_measured_by_root() {
+    let base = TestDir::new("sweep_closed");
+    let build = base.join("portage");
+    make_dirs(&build);
+    // What root says, what the sweep should do, and what it has then freed.
+    for (before, after, sweeps, expected) in [
+        (Some(8192), Some(0), true, 8192),
+        (Some(0), Some(0), false, 0),
+        (None, None, true, 0),
+    ] {
+        let answers = std::cell::RefCell::new(vec![after, before]);
+        let swept = std::cell::Cell::new(false);
+        let freed = clear_build_leftovers(
+            &bare_machine(),
+            &Unseen {
+                closed: &|_| true,
+                held: &|_| answers.borrow_mut().pop().unwrap(),
+            },
+            &build,
+            false,
+            &|| Builds::Idle,
+            &|_| {
+                swept.set(true);
+                true
+            },
+        );
+        assert_eq!((freed, swept.get()), (expected, sweeps), "{before:?}");
+    }
+}
+
+#[test]
+fn test_a_dry_run_of_a_closed_build_tree_asks_nobody() {
+    let base = TestDir::new("sweep_closed_dry");
+    let build = base.join("portage");
+    make_dirs(&build);
+    let freed = clear_build_leftovers(
+        &bare_machine(),
+        &Unseen {
+            closed: &|_| true,
+            held: &|_| panic!("a dry run asked root"),
+        },
+        &build,
+        true,
+        &|| panic!("a dry run asked root"),
+        &|_| panic!("a dry run deleted"),
     );
     assert_eq!(freed, 0);
 }

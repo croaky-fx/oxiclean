@@ -35,6 +35,9 @@
   ignored `--dry-run`.
 - On Gentoo, `--dry-run` says that portage's build leftovers would be cleared.
   It only said that the package cache would be cleaned.
+- Run as an ordinary user, `--packages` on Gentoo clears portage's build
+  leftovers, and `--snap` snapd's cache. Both are closed to other users, so they
+  were taken for empty and left.
 
 ### Security
 - A cache directory set to a folder inside `~/.ssh`, `~/.gnupg`,
