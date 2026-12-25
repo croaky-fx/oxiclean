@@ -38,6 +38,9 @@
   `~/.aws` or `~/.kube` is refused, even with `--yes`. Before, only the folders
   themselves were, and `~/.password-store`, the keyrings, KWallet, `~/.aws` and
   `~/.kube` were not protected.
+- A variable that names a folder inside `~/.config` (or `XDG_CONFIG_HOME`),
+  `~/.docker` or `~/.azure` as a cache is refused: applications keep their
+  logins and settings there.
 
 ## [1.11.0] - 2026-12-22
 

@@ -115,6 +115,8 @@ const SECRETS_UNDER_HOME: &[(&str, &str)] = &[
     (".local/share/kwalletd", "where your wallets live"),
     (".aws", "where your cloud credentials live"),
     (".kube", "where your cluster credentials live"),
+    (".docker", "where your registry logins live"),
+    (".azure", "where your cloud credentials live"),
 ];
 
 /// Effective user and group of the process.
@@ -355,6 +357,31 @@ fn off_limits(ctx: &Context, home: Option<&Path>, root: &Path, source: Source) -
             }
             if secret.starts_with(root) {
                 return Some(format!("it contains ~/{relative}, {what}"));
+            }
+        }
+    }
+
+    // Applications keep logins and settings below the configuration directory,
+    // so a variable that names one of their folders is a mistake.
+    if source == Source::Env {
+        let named = ctx
+            .named
+            .iter()
+            .filter(|(var, _)| *var == "XDG_CONFIG_HOME");
+        let configs = home
+            .map(|h| h.join(".config"))
+            .into_iter()
+            .chain(named.map(|(_, path)| path.clone()));
+        for config in configs {
+            let config = real_or_lexical(&config);
+            // A variable that names the home directory itself, or what holds it,
+            // would refuse every cache there is.
+            let holds_home = home.is_some_and(|h| h.starts_with(&config));
+            if !holds_home && root != config && root.starts_with(&config) {
+                return Some(format!(
+                    "it is inside {}, where settings and logins live",
+                    config.display()
+                ));
             }
         }
     }

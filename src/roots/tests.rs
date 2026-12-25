@@ -186,10 +186,35 @@ fn settings_data_keys_and_personal_folders_are_off_limits() {
             let reason = why(check(&c, &dir, source));
             assert!(reason.contains(what), "{relative}: {reason}");
         }
-        // A directory inside one is the user's own business.
-        let below = mkdir(dir.join("cache"));
-        assert_eq!(check(&c, &below, Source::Env), Ok(below.clone()));
+        // A directory inside one is the user's own business, but for `.config`.
+        if *relative != ".config" {
+            let below = mkdir(dir.join("cache"));
+            assert_eq!(check(&c, &below, Source::Env), Ok(below.clone()));
+        }
     }
+}
+
+#[test]
+fn a_variable_names_nothing_inside_the_configuration_directory() {
+    let d = TestDir::new("in_config");
+    let home = mkdir(d.join("home"));
+    let mut c = context(Some(&home), Some(owner_of(&d)));
+    let elsewhere = mkdir(home.join("settings"));
+    c.named = vec![("XDG_CONFIG_HOME", elsewhere.clone())];
+    for inside in [
+        mkdir(home.join(".config/gh")),
+        mkdir(home.join(".config/app/cache")),
+        mkdir(elsewhere.join("app")),
+    ] {
+        let reason = why(check(&c, &inside, Source::Env));
+        assert!(reason.contains("logins"), "{inside:?}: {reason}");
+        // What we build below `$HOME` ourselves is not a variable's say.
+        assert_eq!(check(&c, &inside, Source::Home), Ok(inside.clone()));
+    }
+    // A configuration directory set to the home directory refuses nothing more.
+    c.named = vec![("XDG_CONFIG_HOME", home.clone())];
+    let cache = mkdir(home.join("caches"));
+    assert_eq!(check(&c, &cache, Source::Env), Ok(cache.clone()));
 }
 
 #[test]
