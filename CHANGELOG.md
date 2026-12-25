@@ -49,6 +49,9 @@
 - On Gentoo, portage's build tmp is checked like a cache before root empties it,
   so a `PORTAGE_TMPDIR` of `/etc` no longer has `/etc/portage` emptied. Neither
   it nor `DISTDIR` may belong to another user.
+- `install.sh` has root check the binary again once it is where only root can
+  write it, so a download swapped while `sudo` waits for a password is not
+  installed.
 
 ## [1.11.0] - 2026-12-22
 

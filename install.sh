@@ -35,6 +35,21 @@ need() {
 	command -v "$1" >/dev/null 2>&1
 }
 
+# What root runs to install the binary it is given on stdin into the directory
+# $1 as $2. It is written where only root can write and checked there against
+# $3, since the download could be swapped while sudo asks for a password.
+AS_ROOT='set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+umask 022
+mkdir -p "$1"
+new=$(mktemp "$1/.$2.new.XXXXXX")
+trap "rm -f \"\$new\"" EXIT
+cat >"$new"
+got=$(sha256sum "$new")
+[ "${got%% *}" = "$3" ] || { echo "the download changed after it was checked. Nothing was installed" >&2; exit 1; }
+chmod 755 "$new"
+mv -f "$new" "$1/$2"'
+
 detect_arch() {
 	arch="$(uname -m)"
 	case "$arch" in
@@ -167,8 +182,11 @@ main() {
 	fetch "${BASE}/${asset}" "$bin" || die "download failed — check your connection or the release exists at github.com/${REPO}/releases/latest"
 	[ -s "$bin" ] || die "downloaded file is empty"
 	is_elf "$bin" || die "downloaded file is not a valid Linux binary (got HTML or a partial download?)"
+	# What is checked here is what root is to find in what it installs.
+	sum=""
+	if need sha256sum; then sum="$(sha256sum "$bin" | cut -d ' ' -f 1)"; fi
 	if [ "$verify" = yes ]; then
-		[ "$(sha256sum "$bin" | cut -d ' ' -f 1)" = "$signed_sha" ] ||
+		[ "$sum" = "$signed_sha" ] ||
 			die "the download does not match the signed checksum. If a release was published a moment ago, run this again; if not, something is wrong. Nothing was installed"
 		ok "Downloaded $(wc -c <"$bin" | tr -d ' ') bytes, matching the signed checksum"
 	else
@@ -189,12 +207,14 @@ main() {
 	else
 		warn "$DEST needs root — you'll be prompted for your password"
 		if need sudo; then
-			sudo install -Dm755 "$bin" "$DEST/$BIN"
+			root=sudo
 		elif need doas; then
-			doas install -Dm755 "$bin" "$DEST/$BIN"
+			root=doas
 		else
 			die "no sudo or doas found, and $DEST is not writable"
 		fi
+		[ -n "$sum" ] || die "'sha256sum' not found (coreutils), which is needed to install as root"
+		"$root" /bin/sh -c "$AS_ROOT" sh "$DEST" "$BIN" "$sum" <"$bin"
 	fi
 
 	if [ -x "$DEST/$BIN" ]; then

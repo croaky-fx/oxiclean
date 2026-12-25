@@ -417,7 +417,10 @@ already escapes its strings.
   version. Any failure stops the script with nothing installed. Without `minisign`
   it warns and installs as before; `OXICLEAN_VERIFY=require` makes that an error,
   before anything is downloaded. The keys in the script are a copy of
-  `minisign.pub`, and a unit test fails if the two differ.
+  `minisign.pub`, and a unit test fails if the two differ. Where `sudo` or `doas`
+  is needed, root copies the binary into the destination and compares it with the
+  same digest there before moving it into place, since the downloaded file
+  belongs to the user and could be swapped while the password is asked for.
 
 What this does not cover is listed in
 [RELEASING.md](RELEASING.md#what-this-does-not-cover): the limits of the

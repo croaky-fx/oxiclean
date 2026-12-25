@@ -87,6 +87,18 @@ echo "$name" >>"$FAKE_LOG"
 cp "$FAKE_RELEASE/$name" "$out"
 CURL
 chmod +x "$tmp/fake/curl"
+# A `sudo` that can write where the user cannot. With SWAP set it first replaces
+# the download, as another program could while a password is being typed.
+cat >"$tmp/fake/sudo" <<'SUDO'
+#!/bin/sh
+echo "$1" >>"$FAKE_SUDO_LOG"
+if [ -n "${SWAP:-}" ]; then
+  for file in "$TMPDIR"/oxiclean.*/oxiclean; do echo swapped >"$file"; done
+fi
+chmod u+w "$FAKE_DEST"
+exec "$@"
+SUDO
+chmod +x "$tmp/fake/sudo"
 base=https://github.com/$repo/releases/latest/download
 
 # A PATH with everything install.sh needs, and no minisign.
@@ -135,12 +147,15 @@ sign() {
 run() {
   rm -rf "$tmp/dest" "$tmp/scratch"
   mkdir -p "$tmp/dest" "$tmp/scratch"
+  [[ -z ${LOCKED:-} ]] || chmod 555 "$tmp/dest"
   : >"$tmp/curl.log"
+  : >"$tmp/sudo.log"
   local flags=()
   [[ -z ${TRACE:-} ]] || flags=(-x)
   # shellcheck disable=SC2086
   env -u OXICLEAN_VERIFY PATH="$with_minisign" TMPDIR="$tmp/scratch" OXICLEAN_LIBC=gnu \
-    FAKE_RELEASE="$tmp/release" FAKE_BASE="$base" FAKE_LOG="$tmp/curl.log" "$@" \
+    FAKE_RELEASE="$tmp/release" FAKE_BASE="$base" FAKE_LOG="$tmp/curl.log" \
+    FAKE_SUDO_LOG="$tmp/sudo.log" FAKE_DEST="$tmp/dest" "$@" \
     "$shell" $shell_args "${flags[@]}" "$tmp/install.sh" >"$tmp/out" 2>"$tmp/err" || return 1
 }
 installed() { [[ -f $tmp/dest/oxiclean ]] && cmp -s "$tmp/dest/oxiclean" "$tmp/release/$asset"; }
@@ -177,6 +192,20 @@ if grep -q 'not be checked\|not checked' "$tmp/out" "$tmp/err"; then fail "does 
 if TRACE=1 run; then pass "installs a signed release, traced"; else fail "installs a signed release, traced"; fi
 ran_the_download && pass "the trace shows the binary being run (so the checks below mean something)" ||
   fail "the trace shows the binary being run (so the checks below mean something)"
+
+# ── a destination that needs root (root itself can write anywhere) ──
+if [[ $(id -u) -ne 0 ]]; then
+  if LOCKED=1 run; then pass "installs through sudo"; else
+    fail "installs through sudo"
+    cat "$tmp/out" "$tmp/err" >&2
+  fi
+  installed && pass "installs exactly what was served, as root" || fail "installs exactly what was served, as root"
+  [[ $(cat "$tmp/sudo.log") == /bin/sh ]] && pass "asks sudo once, for the shell by its path" || fail "asks sudo once, for the shell by its path"
+  LOCKED=1 refuses "a download swapped before root read it" "changed after it was checked" SWAP=1
+  chmod u+w "$tmp/dest"
+else
+  echo "skipped: installing through sudo cannot be tried as root"
+fi
 
 # ── a release that was signed as itself, several keys, the strict setting ──
 make_script "$(keyline other) $(keyline release)"
