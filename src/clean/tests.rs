@@ -1250,6 +1250,7 @@ fn test_the_sweep_deletes_once_root_says_no_build_is_running() {
     let asked = std::cell::Cell::new(0);
     let removed = std::cell::RefCell::new(Vec::new());
     clear_build_leftovers(
+        &bare_machine(),
         &build,
         false,
         &|| {
@@ -1268,7 +1269,7 @@ fn test_the_sweep_deletes_once_root_says_no_build_is_running() {
 #[test]
 fn test_the_sweep_leaves_the_tree_alone_while_a_build_is_running() {
     let (_base, build) = leftovers("running");
-    let freed = clear_build_leftovers(&build, false, &|| Builds::Running, &|_| {
+    let freed = clear_build_leftovers(&bare_machine(), &build, false, &|| Builds::Running, &|_| {
         panic!("deleted under a running build")
     });
     assert_eq!(freed, 0);
@@ -1279,6 +1280,7 @@ fn test_the_sweep_leaves_the_tree_alone_while_a_build_is_running() {
 fn test_the_sweep_leaves_the_tree_alone_when_nobody_can_say() {
     let (_base, build) = leftovers("unknown");
     let freed = clear_build_leftovers(
+        &bare_machine(),
         &build,
         false,
         &|| Builds::Unknown("pgrep: status 2, nothing printed".to_string()),
@@ -1294,6 +1296,7 @@ fn test_the_sweep_asks_nothing_of_a_tree_with_nothing_in_it() {
     let build = base.join("portage");
     make_dirs(&build);
     let freed = clear_build_leftovers(
+        &bare_machine(),
         &build,
         false,
         &|| panic!("asked about a tree with nothing in it"),
@@ -1305,9 +1308,13 @@ fn test_the_sweep_asks_nothing_of_a_tree_with_nothing_in_it() {
 #[test]
 fn test_a_dry_run_asks_nobody_and_deletes_nothing() {
     let (_base, build) = leftovers("dry");
-    let freed = clear_build_leftovers(&build, true, &|| panic!("a dry run asked root"), &|_| {
-        panic!("a dry run deleted")
-    });
+    let freed = clear_build_leftovers(
+        &bare_machine(),
+        &build,
+        true,
+        &|| panic!("a dry run asked root"),
+        &|_| panic!("a dry run deleted"),
+    );
     assert_eq!(freed, 0);
     assert!(build.join("sys-devel/gcc-13/work/a.o").exists());
 }
@@ -1319,6 +1326,7 @@ fn test_the_sweep_only_aims_at_a_portage_directory() {
     let elsewhere = base.join("tmp");
     std::fs::rename(&build, &elsewhere).unwrap();
     let freed = clear_build_leftovers(
+        &bare_machine(),
         &elsewhere,
         false,
         &|| panic!("asked about a directory that is not a portage tree"),
@@ -2511,4 +2519,22 @@ fn test_the_hand_pruned_hint_is_for_that_kind_of_helper_and_no_other() {
     // A helper that is not installed has no directory to explain.
     assert!(!skipped_has_hand_pruned_helper(&names(&["aura"]), &[paru]));
     assert!(!skipped_has_hand_pruned_helper(&[], &both));
+}
+
+#[test]
+fn test_build_tmp_that_is_a_system_directory_is_not_cleared() {
+    let tmp = TestDir::new("portage_system");
+    let build = tmp.join("etc/portage");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("make.conf"), b"x").unwrap();
+    let mut machine = bare_machine();
+    machine.system_trees = vec![std::fs::canonicalize(tmp.join("etc")).unwrap()];
+    let freed = clear_build_leftovers(
+        &machine,
+        &build,
+        false,
+        &|| panic!("asked about a tree that is off limits"),
+        &|_| panic!("emptied a system directory"),
+    );
+    assert_eq!(freed, 0);
 }

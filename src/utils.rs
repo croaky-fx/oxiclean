@@ -2121,6 +2121,31 @@ pub fn sudo_sweep(dir: &str, what: Sweep) -> bool {
     sweep_with(dir, what, Mounts::read(), &|args| sudo_quiet("find", args))
 }
 
+/// [`sudo_sweep`] for a directory that was resolved and checked beforehand: it
+/// is left alone when the name leads somewhere else by now.
+pub fn sudo_sweep_resolved(dir: &str, what: Sweep) -> bool {
+    sweep_resolved_with(dir, what, Mounts::read(), &|args| sudo_quiet("find", args))
+}
+
+/// [`sudo_sweep_resolved`] with the mounts and the `find` handed in. `find` does
+/// not follow a link it is given, so what it is handed is what was checked.
+fn sweep_resolved_with(
+    dir: &str,
+    what: Sweep,
+    mounts: io::Result<Mounts>,
+    find: &dyn Fn(&[&str]) -> bool,
+) -> bool {
+    sweep_with(dir, what, mounts, &|args| {
+        if args.first() != Some(&dir) {
+            warning(&format!(
+                "{dir} is no longer the directory that was checked, so it was left alone"
+            ));
+            return false;
+        }
+        find(args)
+    })
+}
+
 /// [`sudo_sweep`] with the list of mounts and the `find` handed in, so that a
 /// test can say what is mounted where and see what would be run.
 fn sweep_with(

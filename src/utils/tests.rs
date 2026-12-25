@@ -3687,3 +3687,28 @@ fn every_file_of_a_tree_is_counted() {
     dir_size_removable_counted(&tree, &Mounts::default(), &mut || seen += 1);
     assert_eq!(seen, 3);
 }
+
+#[test]
+fn test_a_checked_directory_that_became_a_link_is_not_swept() {
+    let tmp = TestDir::new("sweep_resolved");
+    let base = fs::canonicalize(tmp.join("")).unwrap();
+    let (kept, checked) = (base.join("kept"), base.join("checked"));
+    fs::create_dir_all(&kept).unwrap();
+    let ran = std::cell::Cell::new(false);
+    let sweep = |dir: &Path| {
+        sweep_resolved_with(
+            dir.to_str().unwrap(),
+            Sweep::Contents,
+            Ok(Mounts::of(&[])),
+            &|_| {
+                ran.set(true);
+                true
+            },
+        )
+    };
+    std::os::unix::fs::symlink(&kept, &checked).unwrap();
+    assert!(!sweep(&checked));
+    assert!(!ran.get(), "find ran on where the link leads");
+    assert!(sweep(&kept));
+    assert!(ran.get());
+}

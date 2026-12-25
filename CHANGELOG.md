@@ -46,6 +46,9 @@
 - Run as root, a `PATH` entry or a `HOME` that is a link is followed once and
   the directory it led to is used. A link pointed elsewhere after it was checked
   was followed again.
+- On Gentoo, portage's build tmp is checked like a cache before root empties it,
+  so a `PORTAGE_TMPDIR` of `/etc` no longer has `/etc/portage` emptied. Neither
+  it nor `DISTDIR` may belong to another user.
 
 ## [1.11.0] - 2026-12-22
 

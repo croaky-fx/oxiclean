@@ -313,6 +313,11 @@ pub fn vet(ctx: &Context, candidate: &Path, source: Source) -> Result<Vetted, Re
             return Err(refuse(why));
         }
     }
+    if source == Source::System {
+        if let Some(why) = another_persons(ctx, md.uid()) {
+            return Err(refuse(why));
+        }
+    }
     Ok(Vetted {
         path: root,
         dev: md.dev(),
@@ -400,6 +405,19 @@ fn off_limits(ctx: &Context, home: Option<&Path>, root: &Path, source: Source) -
         return Some("it is inside a system directory".to_string());
     }
     None
+}
+
+/// Where distributions start numbering the accounts of people. Below it are root
+/// and services such as portage.
+const FIRST_PERSON_UID: u32 = 1000;
+
+/// A directory the system named is root's or a service's, or the user's own. One
+/// that is another person's was named by a mistake, or by somebody who wants it
+/// emptied: portage reads `DISTDIR` from the environment.
+fn another_persons(ctx: &Context, owner: u32) -> Option<String> {
+    let me = ctx.ids?;
+    (owner >= FIRST_PERSON_UID && owner != me.uid)
+        .then(|| format!("it belongs to another user (uid {owner})"))
 }
 
 /// Rule 5: a root named by the environment has to be plainly the user's own.

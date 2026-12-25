@@ -526,11 +526,11 @@ fn a_system_cache_is_not_asked_whose_it_is() {
     let d = TestDir::new("system-owner");
     let dir = mkdir(d.join("distfiles"));
     let me = owner_of(&d);
-    let stranger = Ids {
-        uid: me.uid + 1,
+    let other_group = Ids {
         gid: me.gid + 1,
+        ..me
     };
-    let c = context(None, Some(stranger));
+    let c = context(None, Some(other_group));
     for mode in [0o700, 0o775, 0o777] {
         chmod(&dir, mode);
         assert_eq!(check(&c, &dir, Source::System), Ok(dir.clone()), "{mode:o}");
@@ -809,5 +809,23 @@ fn a_path_that_cannot_be_resolved_is_refused_and_is_not_called_missing() {
                 "{path:?} via {source:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_system_directory_is_not_another_persons() {
+    let d = TestDir::new("anothers");
+    let c = context(
+        None,
+        Some(Ids {
+            uid: 1001,
+            ..owner_of(&d)
+        }),
+    );
+    for owner in [0, 250, 999, 1001] {
+        assert_eq!(another_persons(&c, owner), None, "{owner}");
+    }
+    for owner in [1000, 1002, 65534] {
+        assert!(another_persons(&c, owner).is_some(), "{owner}");
     }
 }

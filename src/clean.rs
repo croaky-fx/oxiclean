@@ -273,25 +273,38 @@ fn unanswered(code: Option<i32>, stdout: &str, stderr: &str) -> String {
 /// real tmpdir, and it ends in `/portage`.
 fn clean_portage_tmp(dry_run: bool) -> u64 {
     clear_build_leftovers(
+        &roots::Context::from_env(),
         &portage_build_dir(),
         dry_run,
         &|| emerge_builds(utils::current_privilege()),
-        &|dir| utils::sudo_sweep(dir, utils::Sweep::Contents),
+        &|dir| utils::sudo_sweep_resolved(dir, utils::Sweep::Contents),
     )
 }
 
-/// The sweep behind [`clean_portage_tmp`], with the two things it asks of the
-/// machine handed in — whether a build is running, and the removal — so that a
-/// test can answer for them.
+/// The sweep behind [`clean_portage_tmp`], with what it asks of the machine
+/// handed in — the places that are off limits, whether a build is running, and
+/// the removal — so that a test can answer for them.
 fn clear_build_leftovers(
+    ctx: &roots::Context,
     build_dir: &Path,
     dry_run: bool,
     builds: &dyn Fn() -> Builds,
     remove: &dyn Fn(&str) -> bool,
 ) -> u64 {
-    if !build_dir.exists() || !portage_dir_is_safe(build_dir) {
+    if !portage_dir_is_safe(build_dir) {
         return 0;
     }
+    // `make.conf` says where this is, and it is emptied as root: `/etc`, or a
+    // link into it, is not a build tree.
+    let vetted = match roots::vet(ctx, build_dir, roots::Source::System) {
+        Ok(vetted) => vetted,
+        Err(roots::Reject::Missing) => return 0,
+        Err(roots::Reject::Unsafe(why)) => {
+            utils::error(&format!("Not cleaning {} — {why}", build_dir.display()));
+            return 0;
+        }
+    };
+    let build_dir = vetted.path.as_path();
     // Before anyone is asked anything: an empty tree needs no answer, and a
     // machine that cannot give one should not complain about a tree with
     // nothing in it.
@@ -323,6 +336,14 @@ fn clear_build_leftovers(
             ));
             return 0;
         }
+    }
+
+    if !vetted.unchanged() {
+        utils::error(&format!(
+            "Not cleaning {} — it changed after it was checked",
+            build_dir.display()
+        ));
+        return 0;
     }
 
     // The contents are root-owned (built via sudo emerge), so delete through
@@ -1405,7 +1426,7 @@ pub fn pkg_cache(
                     &roots::Context::from_env(),
                     &gentoo_distdir(),
                     |dir| should_deep(deep, yes, &distfiles_question(dir)),
-                    |path| utils::sudo_sweep(path, utils::Sweep::Files),
+                    |path| utils::sudo_sweep_resolved(path, utils::Sweep::Files),
                 ));
             }
             // Also sweep failed-build leftovers under $PORTAGE_TMPDIR/portage —

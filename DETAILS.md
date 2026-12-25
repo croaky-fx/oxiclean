@@ -293,8 +293,8 @@ no gain.
   nobody else. A refused root is reported and left alone, nothing is cleaned in
   its place, and a tool that would have emptied it is not started
   (`go clean -modcache` and `ccache -C` do their own deleting). A home directory inside a system tree, as service accounts have,
-  exempts what lies under it. `DISTDIR` is held to the first part only, since it is
-  root's and portage's, not the user's.
+  exempts what lies under it. `DISTDIR` and portage's build tmp are held to the
+  first part and may not belong to another user: they are root's and portage's.
 - **Read-only trees.** Removing a directory means unlinking its entries, which needs
   write permission on it. When a directory refuses, `remove_entry` gives its owner
   rwx on the real directories of *that tree* and tries once more; the entry is about
