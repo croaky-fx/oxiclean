@@ -556,6 +556,18 @@ needed is unneeded only once they are gone, so the run says how many more there 
 after a removal and `--orphans` lists them. The table is read by its shape, the rows
 under the rule, and never by the words in its header.
 
+Nothing is removed as an orphan without `--yes` or an answer. On Arch and openSUSE
+oxiclean lists the packages and asks. On Debian, Fedora, Void, Gentoo and Solus the
+package manager is run without its yes option, so it lists them and asks itself,
+and with no terminal to answer from it is not run at all. A kernel, a driver or a
+desktop component can be on that list.
+
+Flatpak's temporary files are left while it is installing or updating. It holds
+locks on its repository and staging directories for as long as it runs, and those
+show in `/proc/locks` whoever owns the process. A system install that downloads
+through `revokefs-fuse` counts as running too. Where the locks cannot be read,
+the files stay.
+
 Helper output is captured rather than inherited, so the report reads as a report.
 A command that **fails** replays its stderr under the error line, and
 `--verbose` restores the raw output. Package removal, Nix GC and
@@ -668,7 +680,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-631 unit tests, 64 tests of the command line (`tests/cli_test.rs`) and 93 that run
+634 unit tests, 64 tests of the command line (`tests/cli_test.rs`) and 94 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:
@@ -726,7 +738,8 @@ regression guards:
   out by every helper that prints
 - `--deep` removes only the Maven versions that Maven fetched, and empties Gentoo's
   `DISTDIR` only with `--deep` or a "y"
-- `--json` alone never removes orphaned packages
+- Orphaned packages are never removed without `--yes` or an answer: not with
+  `--json` alone, and not where there is no terminal to ask at
 - `--orphans` on openSUSE removes only what zypper calls unneeded, names those
   packages before it asks, and lists a package with "Name" in its name like any other
 - What belongs to another user and cannot be removed stays, without an error: in

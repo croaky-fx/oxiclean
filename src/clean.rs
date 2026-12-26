@@ -1,13 +1,16 @@
 use colored::Colorize;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::FileType;
-use std::os::unix::fs::FileTypeExt;
+use std::io::IsTerminal;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use crate::detect::{AurHelper, Distro, Privilege};
 use crate::keep;
 use crate::mounts::Mounts;
 use crate::roots;
+use crate::running;
 use crate::skip;
 use crate::utils;
 
@@ -1720,6 +1723,69 @@ fn may_remove_orphans(yes: bool) -> bool {
     }
 }
 
+/// How `--orphans` goes about it where the package manager finds and removes the
+/// orphans in one command.
+#[derive(Debug, PartialEq, Eq)]
+enum Autoremoval<'a> {
+    /// `--yes`: run it with these arguments, and it asks nothing.
+    Unattended(&'a [&'a str]),
+    /// A person is there: run it with these, so that it shows what it would
+    /// remove and asks.
+    Asking(&'a [&'a str]),
+    /// `--json` without `--yes`.
+    Json,
+    /// No terminal to answer on, and no `--yes`: a timer, a cron job, a pipe.
+    NoTerminal,
+}
+
+fn autoremoval<'a>(
+    unattended: &'a [&'a str],
+    asking: &'a [&'a str],
+    yes: bool,
+    json: bool,
+    terminal: bool,
+) -> Autoremoval<'a> {
+    if yes {
+        Autoremoval::Unattended(unattended)
+    } else if json {
+        Autoremoval::Json
+    } else if terminal {
+        Autoremoval::Asking(asking)
+    } else {
+        Autoremoval::NoTerminal
+    }
+}
+
+/// Run the package manager's own removal of orphans, as [`autoremoval`] says.
+/// Returns whether an unattended run of it failed: what a person is asked about
+/// ends in a failing status when they say no, and that is not a failure.
+fn autoremove(cmd: &str, unattended: &[&str], asking: &[&str], yes: bool) -> bool {
+    let terminal = std::io::stdin().is_terminal();
+    match autoremoval(unattended, asking, yes, utils::is_json(), terminal) {
+        Autoremoval::Unattended(args) => {
+            let removed = utils::sudo(cmd, args);
+            if removed {
+                utils::success("Orphan removal finished");
+            }
+            return !removed;
+        }
+        Autoremoval::Asking(args) => {
+            if utils::sudo(cmd, args) {
+                utils::success("Orphan removal finished");
+            } else {
+                utils::warning("Orphaned packages were not removed");
+            }
+        }
+        Autoremoval::Json => {
+            utils::error("Orphaned packages not removed without --yes (--json cannot ask)");
+        }
+        Autoremoval::NoTerminal => {
+            utils::skip("Orphaned packages not removed: nobody to ask here, --yes removes them");
+        }
+    }
+    false
+}
+
 /// "Found N orphan(s):" and the names under it, one to a line: what a person
 /// reads before they are asked whether to remove them.
 fn show_orphans<S: AsRef<str>>(pkgs: &[S]) {
@@ -1853,9 +1919,7 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
                 return 0;
             }
             utils::info("Running autoremove...");
-            if utils::sudo("apt-get", &["autoremove", "-y"]) {
-                utils::success("Autoremove done");
-            } else {
+            if autoremove("apt-get", &["autoremove", "-y"], &["autoremove"], yes) {
                 utils::error("Autoremove failed");
             }
         }
@@ -1871,9 +1935,7 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
                 return 0;
             }
             utils::info("Running autoremove...");
-            if utils::sudo(pm, &["autoremove", "-y"]) {
-                utils::success("Autoremove done");
-            } else {
+            if autoremove(pm, &["autoremove", "-y"], &["autoremove"], yes) {
                 utils::error("Autoremove failed");
             }
         }
@@ -1928,9 +1990,7 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
             // `xbps-remove -o` exits 0 when there is nothing to remove (checked
             // on Void), so a failing status is a failure, and a zero one does
             // not say anything was removed.
-            if utils::sudo("xbps-remove", &["-o", "-y"]) {
-                utils::success("Orphan removal finished");
-            } else {
+            if autoremove("xbps-remove", &["-o", "-y"], &["-o"], yes) {
                 utils::error("xbps-remove -o failed");
             }
         }
@@ -1951,9 +2011,7 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
                 return 0;
             }
             utils::info("Running depclean...");
-            if utils::sudo("emerge", &["--depclean"]) {
-                utils::success("Depclean done");
-            } else {
+            if autoremove("emerge", &["--depclean"], &["--ask", "--depclean"], yes) {
                 utils::error("Depclean failed");
             }
         }
@@ -1966,9 +2024,7 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
             utils::info("Removing orphans...");
             // A warning rather than an error: what `eopkg remove-orphans` exits
             // with when there are none is not something we could check.
-            if utils::sudo("eopkg", &["remove-orphans", "-y"]) {
-                utils::success("Orphan removal finished");
-            } else {
+            if autoremove("eopkg", &["remove-orphans", "-y"], &["remove-orphans"], yes) {
                 utils::warning("No orphans or removal failed");
             }
         }
@@ -2302,6 +2358,16 @@ pub fn flatpak(deep: bool, dry_run: bool) -> u64 {
         }
     }
 
+    // What is left is flatpak's temporary directories, which an install or an
+    // update that is running now works in.
+    let mut installations = vec![PathBuf::from("/var/lib/flatpak")];
+    installations
+        .extend(utils::home_dir().map(|home| PathBuf::from(home).join(".local/share/flatpak")));
+    if flatpak_is_busy(&installations, Path::new("/var/tmp")) {
+        utils::skip("Flatpak is installing or updating, so its temporary files were left");
+        return 0;
+    }
+
     let mut freed = 0u64;
     if let Some(home) = utils::home_dir() {
         let fp_cache = PathBuf::from(&home).join(".local/share/flatpak/repo/tmp");
@@ -2331,6 +2397,67 @@ pub fn flatpak(deep: bool, dry_run: bool) -> u64 {
     }
 
     freed
+}
+
+/// How far below a temporary directory flatpak's and ostree's lock files are.
+const LOCK_DEPTH: u32 = 4;
+
+/// The files in `dir`, at most `depth` down, whose names end in `lock`.
+fn lock_files(dir: &Path, depth: u32, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if depth > 0 {
+                lock_files(&entry.path(), depth - 1, found);
+            }
+        } else if entry.file_name().to_string_lossy().ends_with("lock") {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// Whether one of the files that flatpak and ostree lock while they work is
+/// among `locked`: the repository locks of each installation, and the lock files
+/// inside the temporary directories that are about to be emptied.
+fn holds_flatpak_lock(installations: &[PathBuf], var_tmp: &Path, locked: &HashSet<u64>) -> bool {
+    let mut files = Vec::new();
+    for installation in installations {
+        files.push(installation.join("repo-lock"));
+        files.push(installation.join("repo/.lock"));
+        lock_files(&installation.join("repo/tmp"), LOCK_DEPTH, &mut files);
+    }
+    for entry in std::fs::read_dir(var_tmp).into_iter().flatten().flatten() {
+        let theirs = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("flatpak-cache-");
+        if theirs && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            lock_files(&entry.path(), LOCK_DEPTH, &mut files);
+        }
+    }
+    files
+        .iter()
+        .any(|file| std::fs::metadata(file).is_ok_and(|md| locked.contains(&md.ino())))
+}
+
+/// Whether flatpak is downloading or deploying something now. An installation of
+/// the whole system through flatpak's helper downloads into a mount that
+/// `revokefs-fuse` serves, so that program running says so too. When the locks
+/// cannot be read it is taken to be busy.
+fn flatpak_is_busy(installations: &[PathBuf], var_tmp: &Path) -> bool {
+    let Ok(locked) = running::locked_files() else {
+        return true;
+    };
+    holds_flatpak_lock(installations, var_tmp, &locked)
+        || running::processes().is_ok_and(|all| {
+            all.iter()
+                .any(|process| process.is_program("revokefs-fuse", None))
+        })
 }
 
 /// The disabled revisions in the output of `snap list --all`, as

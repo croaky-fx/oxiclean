@@ -2688,3 +2688,55 @@ fn test_a_dry_run_of_a_closed_build_tree_asks_nobody() {
     );
     assert_eq!(freed, 0);
 }
+
+#[test]
+fn test_a_lock_that_flatpak_or_ostree_holds_is_found() {
+    use std::os::unix::fs::MetadataExt;
+    let root = TestDir::new("flatpak-locks");
+    let file = |rel: &str| {
+        let path = root.join(rel);
+        make_dirs(path.parent().unwrap());
+        std::fs::write(&path, b"").unwrap();
+        std::fs::metadata(path).unwrap().ino()
+    };
+    let installations = [root.join("system"), root.join("user")];
+    let busy =
+        |inode: u64| holds_flatpak_lock(&installations, &root.join("tmp"), &HashSet::from([inode]));
+    for rel in [
+        "system/repo-lock",
+        "user/repo/.lock",
+        "user/repo/tmp/staging-boot-AbC123-lock",
+        "system/repo/tmp/flatpak-cache-AbC123/tmp/staging-boot-x-lock",
+        "tmp/flatpak-cache-AbC123/repo-XyZ-lock",
+        "tmp/flatpak-cache-AbC123/repo-XyZ/.lock",
+    ] {
+        assert!(busy(file(rel)), "{rel}");
+    }
+    // A lock on a file that is no lock of theirs, and one somewhere else.
+    for rel in ["system/repo/tmp/cache/summary", "tmp/other-program/a-lock"] {
+        assert!(!busy(file(rel)), "{rel}");
+    }
+    assert!(!holds_flatpak_lock(
+        &installations,
+        &root.join("tmp"),
+        &HashSet::new()
+    ));
+}
+
+#[test]
+fn test_orphans_go_without_a_question_only_on_a_yes() {
+    let (unattended, asking) = (&["autoremove", "-y"][..], &["autoremove"][..]);
+    let of = |yes, json, terminal| autoremoval(unattended, asking, yes, json, terminal);
+    for json in [false, true] {
+        for terminal in [false, true] {
+            assert_eq!(
+                of(true, json, terminal),
+                Autoremoval::Unattended(unattended)
+            );
+        }
+    }
+    assert_eq!(of(false, false, true), Autoremoval::Asking(asking));
+    assert_eq!(of(false, false, false), Autoremoval::NoTerminal);
+    assert_eq!(of(false, true, true), Autoremoval::Json);
+    assert_eq!(of(false, true, false), Autoremoval::Json);
+}

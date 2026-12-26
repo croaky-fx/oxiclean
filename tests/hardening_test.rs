@@ -3714,3 +3714,43 @@ fn trash_leaves_what_a_linked_trash_directory_leads_to() {
     assert!(out.contains("is a link"), "{out}");
     sb.cleanup();
 }
+
+/// A machine whose package manager removes orphans in one command, and writes
+/// down how it was asked to.
+fn debian_machine(name: &str) -> Machine {
+    let machine = Machine::new(name, "ID=debian\nPRETTY_NAME=\"Debian\"\n");
+    machine.tool("apt-get", "echo \"apt-get $*\" >> \"$FAKE_LOG\"\n");
+    machine
+}
+
+#[test]
+fn test_orphans_are_not_removed_where_nobody_can_be_asked() {
+    // The input is a pipe, as it is for a timer or a cron job.
+    let machine = debian_machine("orphans_debian_piped");
+    let Some(out) = machine.run(&["--orphans"], "y\ny\n") else {
+        return;
+    };
+    assert!(out.status.success(), "{}", report(&out));
+    assert!(machine.calls().is_empty(), "{}", report(&out));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("--yes"), "{}", report(&out));
+
+    let machine = debian_machine("orphans_debian_json");
+    let Some(out) = machine.run(&["--orphans", "--json"], "y\ny\n") else {
+        return;
+    };
+    assert_eq!(out.status.code(), Some(1), "{}", report(&out));
+    assert!(machine.calls().is_empty(), "{}", report(&out));
+
+    let machine = debian_machine("orphans_debian_yes");
+    let Some(out) = machine.run(&["--orphans", "--yes"], "") else {
+        return;
+    };
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(
+        machine.calls(),
+        ["apt-get autoremove -y"],
+        "{}",
+        report(&out)
+    );
+}

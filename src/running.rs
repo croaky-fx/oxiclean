@@ -3,6 +3,7 @@
 //! Only the processes of this user answer in full: another user's files and
 //! environment cannot be read, and are not ours to clean around.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -20,6 +21,27 @@ pub(crate) fn processes() -> io::Result<Vec<Process>> {
         .filter(|entry| entry.file_name().as_bytes().iter().all(u8::is_ascii_digit))
         .map(|entry| Process(entry.path()))
         .collect())
+}
+
+/// The inodes that a lock is held on, or waited for, as `/proc/locks` lists
+/// them. The device is left out: the one listed is not the one `stat` gives for
+/// a file on btrfs.
+pub(crate) fn locked_files() -> io::Result<HashSet<u64>> {
+    Ok(locked_inodes(&fs::read_to_string("/proc/locks")?))
+}
+
+fn locked_inodes(table: &str) -> HashSet<u64> {
+    table
+        .lines()
+        .filter_map(|line| {
+            // The field is `major:minor:inode`. It is not counted from the left:
+            // a line for a lock that is waited for has an `->` more.
+            let place = line
+                .split_whitespace()
+                .find(|field| field.matches(':').count() == 2)?;
+            place.rsplit(':').next()?.parse().ok()
+        })
+        .collect()
 }
 
 /// Whether `text` names `path` or something in it: the arguments and variables

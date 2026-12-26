@@ -253,7 +253,7 @@ oxiclean --all --yes --json | jq .total_freed_bytes
 The document also says how the run went: `status` is `"ok"` or `"error"`, and
 `errors` lists what failed, by operation. Nobody can answer a question in JSON
 mode, so a question `--json` would have asked is not answered "yes": removing
-orphaned packages (Arch, openSUSE) and cleaning a cache moved with
+orphaned packages and cleaning a cache moved with
 `XDG_CACHE_HOME` need `--yes` as well.
 
 ### Exit status
@@ -539,7 +539,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 631 unit tests, the 157 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 634 unit tests, the 158 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 

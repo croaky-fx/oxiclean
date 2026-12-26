@@ -16,6 +16,12 @@
   `condarc` could have moved them, and it still does the cleaning.
 
 ### Fixed
+- Without `--yes`, `--orphans` no longer removes packages on Debian, Fedora,
+  Void, Gentoo and Solus before anyone has seen them. The package manager lists
+  them and asks. Where there is no terminal to answer from, as in a cron job,
+  and with `--json`, nothing is removed.
+- `--flatpak` leaves flatpak's temporary files while an install or an update is
+  running, which failed when they were removed under it.
 - `--cache` no longer deletes sign-ins, histories and unsent files that sit in
   the cache: LM Studio's chats, Spotify's offline songs, zsh and clipboard
   history, rclone's and onedriver's pending uploads, rbw, KeePassXC, saved Xfce

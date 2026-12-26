@@ -84,3 +84,17 @@ fn test_a_program_is_known_by_its_name() {
     assert!(process.is_program("rustup", Some(Path::new("/bin/sh"))));
     end(child);
 }
+
+#[test]
+fn test_every_kind_of_lock_in_the_table_is_read() {
+    let table = "\
+1: POSIX  ADVISORY  WRITE 724 00:1a:1201 0 EOF
+2: FLOCK  ADVISORY  WRITE 911 103:06:88 0 EOF
+2: -> FLOCK  ADVISORY  WRITE 912 103:06:89 0 EOF
+3: OFDLCK ADVISORY  READ  -1 08:02:5250001 0 EOF
+";
+    let mut found: Vec<u64> = locked_inodes(table).into_iter().collect();
+    found.sort_unstable();
+    assert_eq!(found, [88, 89, 1201, 5250001]);
+    assert!(locked_inodes("").is_empty());
+}
