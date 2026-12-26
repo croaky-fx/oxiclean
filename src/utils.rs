@@ -1360,7 +1360,11 @@ pub fn dir_size_removable(path: &Path, mounts: &Mounts) -> u64 {
 }
 
 /// [`dir_size_removable`], calling `seen` for each file it measures.
-pub fn dir_size_removable_counted(path: &Path, mounts: &Mounts, seen: &mut dyn FnMut()) -> u64 {
+pub fn dir_size_removable_counted(
+    path: &Path,
+    mounts: &Mounts,
+    seen: &mut dyn FnMut(fs::FileType),
+) -> u64 {
     tree_size_counted(path, mounts, Some(&owned_by_the_user), seen)
 }
 
@@ -1368,14 +1372,14 @@ pub fn dir_size_removable_counted(path: &Path, mounts: &Mounts, seen: &mut dyn F
 /// directory that is closed to us (see [`is_closed_to_us`]) is left out with
 /// everything in it, the tree itself included.
 fn tree_size(path: &Path, mounts: &Mounts, others: Option<Ours<'_>>) -> u64 {
-    tree_size_counted(path, mounts, others, &mut || {})
+    tree_size_counted(path, mounts, others, &mut |_| {})
 }
 
 fn tree_size_counted(
     path: &Path,
     mounts: &Mounts,
     others: Option<Ours<'_>>,
-    seen: &mut dyn FnMut(),
+    seen: &mut dyn FnMut(fs::FileType),
 ) -> u64 {
     let Ok(top) = fs::symlink_metadata(path) else {
         return 0;
@@ -1426,7 +1430,7 @@ fn tree_size_counted(
                 stack.push(entry.path());
             } else if let Ok(md) = entry.metadata() {
                 footprint.add(&md);
-                seen();
+                seen(ft);
             }
         }
     }

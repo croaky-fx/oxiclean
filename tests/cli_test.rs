@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -471,7 +472,7 @@ fn test_links_in_the_trash_are_removed_and_not_followed() {
 }
 
 #[test]
-fn test_links_in_the_cache_are_removed_and_not_followed() {
+fn test_a_link_that_is_an_entry_stays_and_one_inside_an_entry_goes() {
     let home = Home::lived_in("cache_links");
     home.link(".cache/to-documents", "Documents");
     home.link(".cache/some-app/to-documents", "Documents");
@@ -479,8 +480,8 @@ fn test_links_in_the_cache_are_removed_and_not_followed() {
 
     let out = home.run_ok(&["--cache", "--yes"]);
 
-    home.assert_removed(&[".cache/to-documents", ".cache/some-app"], &out);
-    home.assert_kept(&["Documents/thesis.txt"], &out);
+    home.assert_removed(&[".cache/some-app"], &out);
+    home.assert_kept(&[".cache/to-documents", "Documents/thesis.txt"], &out);
 }
 
 #[test]
@@ -582,6 +583,37 @@ fn test_cache_run_keeps_sign_ins_and_histories() {
         said.contains("browser sign-ins are inside: ms-playwright"),
         "{said}"
     );
+}
+
+/// A link in the cache stays where the person put it, and so does an entry with
+/// a socket in it. Both are named.
+#[test]
+fn test_cache_run_leaves_links_and_sockets() {
+    let home = Home::new("links_sockets");
+    home.put("other-disk/cache/blob");
+    home.link(".cache/moved", "other-disk/cache");
+    home.put(".cache/daemon/state/log");
+    // A socket's path has to be short, so it is made near the top and moved in.
+    let short = home.path("s");
+    let _listener = UnixListener::bind(&short).unwrap();
+    fs::rename(&short, home.path(".cache/daemon/state/bus")).unwrap();
+    home.put(".cache/thumbnails/large/a.png");
+
+    let out = home.run_ok(&["--cache", "--yes"]);
+
+    home.assert_kept(
+        &[
+            ".cache/moved",
+            "other-disk/cache/blob",
+            ".cache/daemon/state/bus",
+            ".cache/daemon/state/log",
+        ],
+        &out,
+    );
+    home.assert_removed(&[".cache/thumbnails/large/a.png"], &out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("as they are links: moved"), "{said}");
+    assert!(said.contains("a socket is inside: daemon"), "{said}");
 }
 
 // ── What --cache keeps: --keep and OXICLEAN_KEEP ──

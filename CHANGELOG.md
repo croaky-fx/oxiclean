@@ -22,6 +22,9 @@
   sessions, files received over Bluetooth, and any folder with a browser
   profile in it, such as the ones Playwright and chrome-devtools-mcp log in
   with.
+- `--cache` leaves an entry that is a link, so a cache moved to another disk
+  stays moved, and an entry with a socket in it, so running programs can still
+  be reached.
 - `--cache` keeps the models of GPT4All, llama.cpp, CLIP, ModelScope and
   KaggleHub.
 - `--dev` measures every conda package cache that `conda clean` empties, not only

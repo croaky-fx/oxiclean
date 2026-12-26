@@ -3684,7 +3684,7 @@ fn every_file_of_a_tree_is_counted() {
         fs::write(tree.join(file), "x").unwrap();
     }
     let mut seen = 0;
-    dir_size_removable_counted(&tree, &Mounts::default(), &mut || seen += 1);
+    dir_size_removable_counted(&tree, &Mounts::default(), &mut |_| seen += 1);
     assert_eq!(seen, 3);
 }
 

@@ -20,6 +20,8 @@ unit test that fails loudly if a refactor breaks it.
 | `lm-studio`, `spotify`, `zsh`, `cliphist`, `greenclip.history`, `sessions`, `obexd` in `~/.cache` | Chats, offline songs, shell and clipboard history, saved Xfce sessions, files received over Bluetooth. |
 | `rclone`, `onedriver`, `rbw`, `keepassxc` in `~/.cache` | Uploads that may still be waiting, a Bitwarden vault's local copy and token, KeePassXC's recent files. |
 | `ms-playwright-mcp`, `chrome-devtools-mcp`, and any entry of `~/.cache` with a browser profile in it | Signed-in sessions and saved passwords. A profile is recognised by its `Local State`, `Login Data` or `key4.db`, up to three directories down, and the run names what it kept for that reason. The whole entry stays, browser downloads beside the profile included. |
+| Entries of `~/.cache` that are links | A link there is usually how a cache was moved to another disk, and removing it sends the program back to this one. The link stays, what it leads to is not cleaned, and the run names it. |
+| Entries of `~/.cache` with a socket in them | A running program is reached through its socket and does not make a new one for being deleted. The whole entry stays, also when the socket was left by a program that has since stopped, and the run names it. |
 | Entries of `~/.cache` you name with `--keep` or `OXICLEAN_KEEP` | Yours to say: an application's data that you would rather not lose, or a cache that is slow to build up. The list only adds to the ones above and cannot replace them, so no setting can make `--cache` remove what it would have kept. `--cache` removes whole entries of the directory, so a path inside one keeps the entry it lies in, and a path outside the directory keeps nothing. An entry that cannot be understood (`..`, `~name`) stops the run before anything is removed, since passing it over would delete what it was written to keep. |
 | Tools you leave out with `--skip` or `OXICLEAN_SKIP` | Environments that link into a cache break when the cache is cleaned. oxiclean sees the usual settings for it (uv's `UV_LINK_MODE` and `uv.toml`, conda's `allow_softlinks` and `always_softlink`) and holds back, but not what one project or command set. A tool that is left out is not looked at or started, so nothing of it is measured, cleaned or mentioned, with or without `--deep`. Names only take something out of a run, and no setting turns an operation on. A name that nothing is called stops the run before anything is removed. |
 | `~/.cargo/bin` | Your installed binaries (`cargo-watch`, `rustfmt`), not a cache. |
@@ -666,7 +668,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-631 unit tests, 63 tests of the command line (`tests/cli_test.rs`) and 93 that run
+631 unit tests, 64 tests of the command line (`tests/cli_test.rs`) and 93 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:

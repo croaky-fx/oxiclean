@@ -1,5 +1,7 @@
 use colored::Colorize;
 use std::ffi::OsStr;
+use std::fs::FileType;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 use crate::detect::{AurHelper, Distro, Privilege};
@@ -961,6 +963,23 @@ fn set_aside_profiles(to_clean: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
     (rest, held)
 }
 
+/// Take out of `to_clean` the links, and name them. A person puts one there to
+/// keep a cache on another disk: removing it sends the program back to this one.
+/// What it leads to is not looked at.
+fn set_aside_links(to_clean: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
+    let mut rest = Vec::new();
+    let mut links = Vec::new();
+    for path in to_clean {
+        let is_link = std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_symlink());
+        match path.file_name() {
+            Some(name) if is_link => links.push(name.to_string_lossy().into_owned()),
+            _ => rest.push(path),
+        }
+    }
+    links.sort();
+    (rest, links)
+}
+
 /// Size of a cache entry: follows the same symlink/dir/file rules as
 /// `utils::rm_contents` so the "freed" tally matches what's actually removed,
 /// which leaves out what is mounted inside it and what another user's
@@ -969,13 +988,13 @@ fn set_aside_profiles(to_clean: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
 /// One `symlink_metadata` call answers all three questions (symlink? dir? size?).
 /// The `is_symlink()`/`is_dir()`/`metadata()` chain it replaced re-resolved the
 /// path three times per entry.
-fn entry_size(p: &Path, mounts: &Mounts, seen: &mut dyn FnMut()) -> u64 {
+fn entry_size(p: &Path, mounts: &Mounts, seen: &mut dyn FnMut(FileType)) -> u64 {
     match std::fs::symlink_metadata(p) {
         // Left as it is, so nothing of it is freed (see `utils::remove_entry`).
         Ok(_) if mounts.is_mount_point(p) => 0,
         Ok(md) if md.is_dir() => utils::dir_size_removable_counted(p, mounts, seen),
         Ok(md) => {
-            seen();
+            seen(md.file_type());
             utils::footprint_of(&md)
         }
         Err(_) => 0,
@@ -1144,6 +1163,13 @@ pub fn user_cache(
             profiles.join(", ")
         ));
     }
+    let (to_clean, links) = set_aside_links(to_clean);
+    if !links.is_empty() {
+        utils::skip(&format!(
+            "Left in place, as they are links: {}",
+            links.join(", ")
+        ));
+    }
 
     // Only announce the skip when a dev-tool cache was actually spared, and
     // point the user at the flag that *can* clean it. Model caches (HuggingFace,
@@ -1176,6 +1202,9 @@ pub fn user_cache(
     // made it (a program run with sudo does): removing it fails whatever is done,
     // so it is not measured, counted or tried.
     let mut theirs: Vec<PathBuf> = Vec::new();
+    // A socket is how a running program is reached, and it does not make a new
+    // one for being deleted: the entry that holds one stays.
+    let mut sockets: Vec<String> = Vec::new();
     let mut scanning = utils::Scanning::on_terminal();
     let sized: Vec<(PathBuf, u64, bool)> = to_clean
         .into_iter()
@@ -1185,17 +1214,28 @@ pub fn user_cache(
                 theirs.push(p);
                 return None;
             }
-            // A symlink is unlinked, never descended into — matching entry_size.
-            let is_real_dir = md
-                .as_ref()
-                .map(|m| m.is_dir() && !m.is_symlink())
-                .unwrap_or(false);
-            let size = entry_size(&p, &mounts, &mut || scanning.file());
+            let is_real_dir = md.as_ref().is_some_and(|m| m.is_dir());
+            let mut socket = false;
+            let size = entry_size(&p, &mounts, &mut |kind| {
+                socket |= kind.is_socket();
+                scanning.file();
+            });
+            if let Some(name) = p.file_name().filter(|_| socket) {
+                sockets.push(name.to_string_lossy().into_owned());
+                return None;
+            }
             Some((p, size, is_real_dir))
         })
         .collect();
     drop(scanning);
     utils::mention_foreign(&theirs);
+    if !sockets.is_empty() {
+        sockets.sort();
+        utils::skip(&format!(
+            "Kept, as a socket is inside: {}",
+            sockets.join(", ")
+        ));
+    }
 
     let clean_size: u64 = sized.iter().map(|(_, size, _)| size).sum();
     if clean_size == 0 {
