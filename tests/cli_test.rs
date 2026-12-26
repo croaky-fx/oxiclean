@@ -9,11 +9,13 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[path = "../src/fixture.rs"]
@@ -405,8 +407,8 @@ fn test_cache_run_keeps_application_state_and_model_weights() {
     let removed = [
         ".cache/mozilla/firefox/cache2/entry",
         ".cache/thumbnails/large/a.png",
-        ".cache/google-chrome/Default/Cache/data_0",
-        ".cache/vimb/webkit/cache",
+        ".cache/browser-fixture/Default/Cache/data_0",
+        ".cache/webview-fixture/webkit/cache",
     ];
     for rel in kept.iter().chain(removed.iter()) {
         home.put(rel);
@@ -616,6 +618,100 @@ fn test_cache_run_leaves_links_and_sockets() {
     assert!(said.contains("a socket is inside: daemon"), "{said}");
 }
 
+// ── What --cache keeps: what a running program is using ──
+
+/// A shell that runs `script`, says it is up and waits until it is dropped.
+/// `shell` is `/bin/sh` or a link to it, and `file` is `$1` in the script.
+struct Running(Child);
+
+impl Running {
+    fn new(shell: &Path, script: &str, file: &Path) -> Running {
+        let script = format!("{script}echo up; read line");
+        let mut child = Command::new(shell)
+            // A shell that goes by its arguments still sees itself as `sh`;
+            // the process is called after the path it was started by.
+            .arg0("sh")
+            .env_clear()
+            .current_dir("/")
+            .args(["-c", &script, "sh"])
+            .arg(file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        Running(child)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn test_cache_run_keeps_what_running_programs_use() {
+    let home = Home::new("in_use");
+    for rel in [
+        ".cache/held-fixture/blob",
+        ".cache/settings-fixture/blob",
+        ".config/settings-fixture/state",
+        ".cache/dotted-fixture/blob",
+        ".dotted-fixture/state",
+        ".cache/oxi-named/blob",
+        ".cache/idle-fixture/blob",
+        ".config/idle-fixture/state",
+    ] {
+        home.put(rel);
+    }
+    let sh = Path::new("/bin/sh");
+    let named = home.path(".local/bin/oxi-named");
+    symlink("/bin/sh", &named).unwrap();
+    let open = "exec 3<\"$1\"; ";
+    let _running = [
+        Running::new(sh, open, &home.path(".cache/held-fixture/blob")),
+        Running::new(sh, open, &home.path(".config/settings-fixture/state")),
+        Running::new(sh, open, &home.path(".dotted-fixture/state")),
+        Running::new(&named, "", sh),
+    ];
+    let kept = [
+        ".cache/held-fixture/blob",
+        ".cache/settings-fixture/blob",
+        ".cache/dotted-fixture/blob",
+        ".cache/oxi-named/blob",
+    ];
+
+    let dry = home.run_ok(&["--cache", "--dry-run", "--verbose"]);
+    let said = String::from_utf8_lossy(&dry.stdout);
+    let line = said
+        .lines()
+        .find(|line| line.contains("running programs are using them"))
+        .unwrap_or_else(|| panic!("{said}"));
+    for name in [
+        "held-fixture",
+        "settings-fixture",
+        "dotted-fixture",
+        "oxi-named",
+    ] {
+        assert!(line.contains(name), "{said}");
+    }
+    assert!(!line.contains("idle-fixture"), "{said}");
+
+    let out = home.run_ok(&["--cache", "--yes"]);
+    home.assert_kept(&kept, &out);
+    home.assert_removed(&[".cache/idle-fixture/blob"], &out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("Kept 4 small entries that running programs are using"),
+        "{said}"
+    );
+}
+
 // ── What --cache keeps: --keep and OXICLEAN_KEEP ──
 
 /// A home with a cache of a few entries and a document, each file 4 KiB.
@@ -623,7 +719,7 @@ fn home_with_cache(name: &str) -> Home {
     let home = Home::new(name);
     for rel in MOZILLA
         .iter()
-        .chain(&CHROMIUM)
+        .chain(&WEBSHELL)
         .chain(&THUMBNAILS)
         .chain(&MODELS)
         .chain(&["Documents/thesis.txt"])
@@ -637,7 +733,7 @@ const MOZILLA: [&str; 2] = [
     ".cache/mozilla/firefox/cache2/entry",
     ".cache/mozilla/extensions/x",
 ];
-const CHROMIUM: [&str; 1] = [".cache/chromium/Default/Cache/data_0"];
+const WEBSHELL: [&str; 1] = [".cache/webshell-fixture/Default/Cache/data_0"];
 const THUMBNAILS: [&str; 1] = [".cache/thumbnails/large/a.png"];
 const MODELS: [&str; 1] = [".cache/huggingface/hub/model.bin"];
 
@@ -660,7 +756,7 @@ fn test_what_the_flag_names_is_kept_and_said() {
     home.assert_kept(&MOZILLA, &out);
     home.assert_kept(&MODELS, &out);
     home.assert_kept(&["Documents/thesis.txt"], &out);
-    home.assert_removed(&CHROMIUM, &out);
+    home.assert_removed(&WEBSHELL, &out);
     home.assert_removed(&THUMBNAILS, &out);
     assert!(
         stdout(&out).contains("Kept because of --keep: mozilla"),
@@ -679,13 +775,13 @@ fn test_what_the_flag_names_is_kept_and_said() {
 #[test]
 fn test_what_the_variable_names_is_kept_and_said() {
     let home = home_with_cache("keep_env");
-    let out = run_with_keep(&home, &["--cache", "--yes"], "mozilla:chromium");
+    let out = run_with_keep(&home, &["--cache", "--yes"], "mozilla:webshell-fixture");
     succeeded(&out);
     home.assert_kept(&MOZILLA, &out);
-    home.assert_kept(&CHROMIUM, &out);
+    home.assert_kept(&WEBSHELL, &out);
     home.assert_removed(&THUMBNAILS, &out);
     assert!(
-        stdout(&out).contains("Kept because of OXICLEAN_KEEP: mozilla, chromium"),
+        stdout(&out).contains("Kept because of OXICLEAN_KEEP: mozilla, webshell-fixture"),
         "{}",
         report(&out)
     );
@@ -696,17 +792,17 @@ fn test_the_flag_and_the_variable_add_up() {
     let home = home_with_cache("keep_both");
     let out = home
         .oxiclean(&["--cache", "--yes", "--keep", "mozilla"])
-        .env("OXICLEAN_KEEP", "chromium")
+        .env("OXICLEAN_KEEP", "webshell-fixture")
         .output()
         .unwrap();
     succeeded(&out);
     home.assert_kept(&MOZILLA, &out);
-    home.assert_kept(&CHROMIUM, &out);
+    home.assert_kept(&WEBSHELL, &out);
     home.assert_removed(&THUMBNAILS, &out);
     let said = stdout(&out);
     assert!(said.contains("Kept because of --keep: mozilla"), "{said}");
     assert!(
-        said.contains("Kept because of OXICLEAN_KEEP: chromium"),
+        said.contains("Kept because of OXICLEAN_KEEP: webshell-fixture"),
         "{said}"
     );
 }
@@ -714,14 +810,14 @@ fn test_the_flag_and_the_variable_add_up() {
 #[test]
 fn test_a_path_keeps_the_whole_entry_it_lies_in() {
     let home = home_with_cache("keep_path");
-    let full = format!("{}/.cache/chromium/Default", home.dir.display());
+    let full = format!("{}/.cache/webshell-fixture/Default", home.dir.display());
     let list = format!("~/.cache/mozilla/firefox:{full}");
     let out = run_with_keep(&home, &["--cache", "--yes"], &list);
     succeeded(&out);
     // `mozilla/extensions` is kept with `mozilla/firefox`, as `--cache` removes
     // whole entries of the cache directory.
     home.assert_kept(&MOZILLA, &out);
-    home.assert_kept(&CHROMIUM, &out);
+    home.assert_kept(&WEBSHELL, &out);
     home.assert_removed(&THUMBNAILS, &out);
 }
 
@@ -730,7 +826,7 @@ fn test_a_mistyped_name_keeps_nothing_and_says_nothing() {
     let home = home_with_cache("keep_typo");
     let out = home.run_ok(&["--cache", "--yes", "--keep", "mozila"]);
     home.assert_removed(&MOZILLA, &out);
-    home.assert_removed(&CHROMIUM, &out);
+    home.assert_removed(&WEBSHELL, &out);
     home.assert_removed(&THUMBNAILS, &out);
     assert!(!stdout(&out).contains("Kept because"), "{}", report(&out));
 }
@@ -756,7 +852,7 @@ fn test_a_dry_run_names_what_would_be_kept_and_changes_nothing() {
         .filter_map(|line| line.trim_start().strip_prefix("\u{2022} "))
         .filter_map(|row| row.split_whitespace().nth(2))
         .collect();
-    assert!(named.contains(&"chromium"), "{said}");
+    assert!(named.contains(&"webshell-fixture"), "{said}");
     assert!(named.contains(&"thumbnails"), "{said}");
     assert!(!named.contains(&"mozilla"), "{said}");
 }
@@ -862,13 +958,16 @@ fn test_a_list_only_ever_makes_a_run_remove_less() {
     // what is left after the first is left after every other.
     let lists: [(&[&str], &str); 9] = [
         (&["mozilla"], ""),
-        (&[], "mozilla:chromium"),
+        (&[], "mozilla:webshell-fixture"),
         (&["huggingface"], "thumbnails"),
-        (&["nowhere"], "chromium/Default/Cache"),
+        (&["nowhere"], "webshell-fixture/Default/Cache"),
         (&["~/.cache/thumbnails/large"], "/etc"),
-        (&["mozilla/", "./chromium"], ""),
+        (&["mozilla/", "./webshell-fixture"], ""),
         (&["Documents"], "~/Documents"),
-        (&["mozilla", "chromium", "thumbnails", "huggingface"], ""),
+        (
+            &["mozilla", "webshell-fixture", "thumbnails", "huggingface"],
+            "",
+        ),
         (&[""], "::"),
     ];
     let remaining = |home: &Home| -> BTreeSet<String> { home.snapshot().into_iter().collect() };
@@ -906,7 +1005,7 @@ fn test_a_list_only_ever_makes_a_run_remove_less() {
 #[test]
 fn test_the_doctor_says_what_each_entry_of_the_keep_list_comes_to() {
     let home = home_with_cache("doctor_keep");
-    let full = format!("{}/.cache/chromium/Default", home.dir.display());
+    let full = format!("{}/.cache/webshell-fixture/Default", home.dir.display());
     let list = format!("mozilla:mozila:~/.cache/thumbnails/large:{full}:../x:/etc:huggingface:uv");
     let before = home.snapshot();
 
@@ -936,7 +1035,7 @@ fn test_the_doctor_says_what_each_entry_of_the_keep_list_comes_to() {
             "mozilla: kept",
             "mozila: no mozila in the cache directory",
             "~/.cache/thumbnails/large: keeps all of thumbnails: --cache keeps or removes a whole entry",
-            "~/.cache/chromium/Default: keeps all of chromium: --cache keeps or removes a whole entry",
+            "~/.cache/webshell-fixture/Default: keeps all of webshell-fixture: --cache keeps or removes a whole entry",
             "/etc: not in the cache directory, which is all --cache cleans",
             "huggingface: --cache never removes huggingface",
             "uv: --cache leaves uv alone anyway, and --dev still cleans it; --skip uv stops that",

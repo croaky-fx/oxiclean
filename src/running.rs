@@ -3,7 +3,7 @@
 //! Only the processes of this user answer in full: another user's files and
 //! environment cannot be read, and are not ours to clean around.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -44,6 +44,71 @@ fn locked_inodes(table: &str) -> HashSet<u64> {
         .collect()
 }
 
+/// What the running programs of one user have open, and what they are called.
+#[derive(Debug, Default)]
+pub(crate) struct InUse {
+    files: BTreeSet<PathBuf>,
+    programs: BTreeSet<String>,
+}
+
+impl InUse {
+    /// What the processes of the user `owner` use, this process left out. One
+    /// that shuts its files to us is still known by its name.
+    pub(crate) fn read(owner: u32) -> io::Result<InUse> {
+        let own = std::process::id().to_string();
+        let mut in_use = InUse::default();
+        for process in processes()? {
+            let theirs = fs::metadata(&process.0).is_ok_and(|md| md.uid() == owner);
+            if theirs && process.0.file_name() != Some(own.as_ref()) {
+                process.add_to(&mut in_use);
+            }
+        }
+        Ok(in_use)
+    }
+
+    /// Whether one of them has `path`, or something inside it, open or mapped, or
+    /// works or runs from there. `path` is a real path.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        // Everything inside a directory sorts right after it.
+        self.files
+            .range(path.to_path_buf()..)
+            .next()
+            .is_some_and(|found| found.starts_with(path))
+    }
+
+    /// Whether one of them is called `name`, or `name-` and more, in any case of
+    /// letters.
+    pub(crate) fn runs(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        !name.is_empty()
+            && self.programs.iter().any(|program| {
+                program
+                    .strip_prefix(&name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+    }
+}
+
+#[cfg(test)]
+impl InUse {
+    /// What a test says is in use, without a process to use it.
+    pub(crate) fn of(files: &[&Path], programs: &[&str]) -> InUse {
+        InUse {
+            files: files.iter().map(|path| path.to_path_buf()).collect(),
+            programs: programs.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+}
+
+/// The files that a `maps` table lists: the path is what a line ends with, from
+/// its first `/`.
+fn mapped_files(table: &[u8]) -> impl Iterator<Item = PathBuf> + '_ {
+    table.split(|&byte| byte == b'\n').filter_map(|line| {
+        let at = line.iter().position(|&byte| byte == b'/')?;
+        Some(PathBuf::from(OsString::from_vec(line[at..].to_vec())))
+    })
+}
+
 /// Whether `text` names `path` or something in it: the arguments and variables
 /// of a process are bytes in which a path ends at a NUL, a `:` or the end.
 fn mentions(text: &[u8], path: &[u8]) -> bool {
@@ -73,6 +138,30 @@ impl Process {
             }
         }
         fs::read_dir(self.0.join("fd")).is_ok_and(|fds| fds.flatten().any(|fd| inside(fd.path())))
+    }
+
+    /// Add what this process has open and what it is called to `in_use`.
+    fn add_to(&self, in_use: &mut InUse) {
+        let exe = fs::read_link(self.0.join("exe")).ok();
+        let names = [
+            fs::read_to_string(self.0.join("comm")).ok(),
+            exe.as_deref()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned()),
+        ];
+        for name in names.into_iter().flatten() {
+            in_use.programs.insert(name.trim_end().to_lowercase());
+        }
+        in_use.files.extend(exe);
+        in_use.files.extend(fs::read_link(self.0.join("cwd")).ok());
+        if let Ok(fds) = fs::read_dir(self.0.join("fd")) {
+            let links = fds.flatten().filter_map(|fd| fs::read_link(fd.path()).ok());
+            // A socket or a pipe is listed too, under a name that is not a path.
+            in_use.files.extend(links.filter(|to| to.is_absolute()));
+        }
+        if let Ok(table) = fs::read(self.0.join("maps")) {
+            in_use.files.extend(mapped_files(&table));
+        }
     }
 
     /// Whether the program is called something starting with `name`, or is the

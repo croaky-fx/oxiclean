@@ -31,6 +31,9 @@
 - `--cache` leaves an entry that is a link, so a cache moved to another disk
   stays moved, and an entry with a socket in it, so running programs can still
   be reached.
+- `--cache` leaves an entry that a running program is using, such as a browser's:
+  one it has files of open, one whose settings it has open, or one that carries
+  its name. The big ones are named and the rest counted; `--verbose` names all.
 - `--cache` keeps the models of GPT4All, llama.cpp, CLIP, ModelScope and
   KaggleHub.
 - `--dev` measures every conda package cache that `conda clean` empties, not only

@@ -1033,6 +1033,97 @@ fn aur_cache_left_for_aur(aur_running: bool, skipped: &[String], helpers: &[AurH
     !aur_running && skipped_has_hand_pruned_helper(skipped, helpers)
 }
 
+/// Where a program may keep the settings that go with the cache entry `name`:
+/// the directory of that name under each of `bases`, and `~/.name`.
+fn settings_places(name: &str, home: Option<&Path>, bases: &[PathBuf]) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = bases.iter().map(|base| base.join(name)).collect();
+    // `~/.cache`, `~/.config` and `~/.local` hold what belongs to every program.
+    if !matches!(name, "cache" | "config" | "local") && !name.starts_with('.') {
+        places.extend(home.map(|home| home.join(format!(".{name}"))));
+    }
+    places
+}
+
+/// The directories that hold one directory of settings or data for each program.
+fn settings_bases(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut bases = Vec::new();
+    if let Some(home) = home {
+        bases.push(home.join(".config"));
+        bases.push(home.join(".local/share"));
+    }
+    let moved = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    for path in moved {
+        if !bases.contains(&path) {
+            bases.push(path);
+        }
+    }
+    bases
+}
+
+/// Whether a running program is using the cache entry `entry`, a real path: it
+/// has something of it open, or it has something open in the settings that go
+/// with it, or it is called as the entry is. A browser holds little or nothing
+/// of its cache open for most of the time, so the last two are what tell that it
+/// is running.
+fn entry_in_use(
+    entry: &Path,
+    running: &running::InUse,
+    home: Option<&Path>,
+    bases: &[PathBuf],
+) -> bool {
+    if running.holds(entry) {
+        return true;
+    }
+    let Some(name) = entry.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    running.runs(name)
+        || settings_places(name, home, bases).iter().any(|place| {
+            std::fs::canonicalize(place)
+                // A link may lead to where this entry itself is, and then
+                // what is open there says nothing about this one.
+                .is_ok_and(|real| !entry.starts_with(&real) && running.holds(&real))
+        })
+}
+
+/// From what size an entry kept for being in use is named without `--verbose`.
+const IN_USE_NAMED: u64 = 50 * 1024 * 1024;
+
+/// What `--cache` says of the entries it kept because programs are using them:
+/// the big ones by name and the others as a number, or all of them by name when
+/// `verbose`. `None` when nothing of any size was kept.
+fn in_use_line(kept: &[(String, u64)], verbose: bool) -> Option<String> {
+    let mut kept: Vec<&(String, u64)> = kept.iter().filter(|(_, size)| *size > 0).collect();
+    kept.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let named = if verbose {
+        kept.len()
+    } else {
+        kept.partition_point(|(_, size)| *size >= IN_USE_NAMED)
+    };
+    let (named, rest) = kept.split_at(named);
+    let rest_size = utils::format_size(rest.iter().map(|(_, size)| size).sum());
+    let names: Vec<String> = named
+        .iter()
+        .map(|(name, size)| format!("{name} ({})", utils::format_size(*size)))
+        .collect();
+    let names = names.join(", ");
+    Some(match (named.len(), rest.len()) {
+        (0, 0) => return None,
+        (0, 1) => format!("Kept one small entry that a running program is using ({rest_size})"),
+        (0, more) => {
+            format!("Kept {more} small entries that running programs are using ({rest_size})")
+        }
+        (_, 0) => format!("Kept, as running programs are using them: {names}"),
+        (_, more) => format!(
+            "Kept, as running programs are using them: {names} and {more} smaller ({rest_size})"
+        ),
+    })
+}
+
 /// A cache the user moved with `XDG_CACHE_HOME` is a directory we know nothing
 /// about except that the environment says to empty it. A wrong value there is
 /// the one way this operation destroys more than a cache, and no check can tell
@@ -1240,9 +1331,42 @@ pub fn user_cache(
         ));
     }
 
+    // Looked at after the measuring, which can take a while, so that it is as
+    // close to the removal as it can be.
+    let running =
+        match std::fs::metadata(real_cache).and_then(|cache| running::InUse::read(cache.uid())) {
+            Ok(running) => running,
+            Err(why) => {
+                utils::error(&format!(
+                    "Could not read the list of running programs ({why}), so {} was left alone",
+                    cache.display()
+                ));
+                return 0;
+            }
+        };
+    let home = home.as_deref().map(Path::new);
+    let bases = settings_bases(home);
+    let (used, sized): (Vec<_>, Vec<_>) = sized
+        .into_iter()
+        .partition(|(path, _, _)| entry_in_use(path, &running, home, &bases));
+    let used: Vec<(String, u64)> = used
+        .into_iter()
+        .filter_map(|(path, size, _)| {
+            Some((path.file_name()?.to_string_lossy().into_owned(), size))
+        })
+        .collect();
+    let in_use = in_use_line(&used, utils::is_verbose());
+    if let Some(line) = &in_use {
+        utils::skip(line);
+    }
+
     let clean_size: u64 = sized.iter().map(|(_, size, _)| size).sum();
     if clean_size == 0 {
-        utils::success("Already clean");
+        utils::success(if in_use.is_some() {
+            "Nothing else to clean"
+        } else {
+            "Already clean"
+        });
         return 0;
     }
 

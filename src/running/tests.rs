@@ -98,3 +98,65 @@ fn test_every_kind_of_lock_in_the_table_is_read() {
     assert_eq!(found, [88, 89, 1201, 5250001]);
     assert!(locked_inodes("").is_empty());
 }
+
+#[test]
+fn test_what_is_inside_a_directory_counts_as_the_directory_in_use() {
+    let used = InUse::of(&[Path::new("/c/abc/x"), Path::new("/c/file")], &[]);
+    for held in ["/c/abc", "/c/abc/x", "/c/file", "/c"] {
+        assert!(used.holds(Path::new(held)), "{held}");
+    }
+    for free in ["/c/ab", "/c/abcd", "/c/abc/x/y", "/d"] {
+        assert!(!used.holds(Path::new(free)), "{free}");
+    }
+}
+
+#[test]
+fn test_a_name_is_the_whole_of_a_program_name_or_its_start() {
+    let used = InUse::of(&[], &["thorium-browser", "opera", "kded6"]);
+    for name in ["thorium", "Thorium", "thorium-browser", "opera"] {
+        assert!(used.runs(name), "{name}");
+    }
+    for name in ["thor", "operate", "kde", "browser", ""] {
+        assert!(!used.runs(name), "{name}");
+    }
+}
+
+#[test]
+fn test_the_files_of_a_maps_table_are_read() {
+    let table = b"\
+55d0-55d1 r-xp 00000000 103:06 88 /usr/bin/cat
+7f10-7f11 rw-s 00000000 103:06 89 /home/a b/.cache/index (deleted)
+7ffd-7ffe rw-p 00000000 00:00 0 [stack]
+7ffe-7fff rw-p 00000000 00:00 0
+";
+    let found: Vec<PathBuf> = mapped_files(table).collect();
+    assert_eq!(
+        found,
+        [
+            PathBuf::from("/usr/bin/cat"),
+            PathBuf::from("/home/a b/.cache/index (deleted)"),
+        ]
+    );
+}
+
+#[test]
+fn test_a_file_held_by_a_program_of_the_user_is_in_use() {
+    let tmp = TestDir::new("running_in_use");
+    let held = tmp.join("entry/held");
+    fs::create_dir_all(tmp.join("entry")).unwrap();
+    fs::write(&held, b"x").unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .current_dir("/")
+        .args(["-c", "exec 3<\"$1\"; echo up; read line", "sh"])
+        .arg(&held);
+    let child = waiting(&mut command);
+
+    let owner = fs::metadata(&*tmp).unwrap().uid();
+    assert!(InUse::read(owner).unwrap().holds(&tmp.join("entry")));
+    assert!(!InUse::read(owner.wrapping_add(1))
+        .unwrap()
+        .holds(&tmp.join("entry")));
+    end(child);
+}

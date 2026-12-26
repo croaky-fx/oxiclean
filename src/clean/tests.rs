@@ -2740,3 +2740,92 @@ fn test_orphans_go_without_a_question_only_on_a_yes() {
     assert_eq!(of(false, true, true), Autoremoval::Json);
     assert_eq!(of(false, true, false), Autoremoval::Json);
 }
+
+// ── What --cache keeps for being in use ──
+
+#[test]
+fn test_the_settings_of_an_entry_are_looked_for_by_its_name() {
+    let home = Path::new("/h");
+    let bases = [
+        PathBuf::from("/h/.config"),
+        PathBuf::from("/h/.local/share"),
+    ];
+    assert_eq!(
+        settings_places("mozilla", Some(home), &bases),
+        [
+            "/h/.config/mozilla",
+            "/h/.local/share/mozilla",
+            "/h/.mozilla"
+        ]
+        .map(PathBuf::from)
+    );
+    // `~/.cache`, `~/.config` and `~/.local` belong to every program.
+    for name in ["cache", "config", "local", ".hidden"] {
+        assert_eq!(settings_places(name, Some(home), &bases).len(), 2, "{name}");
+    }
+}
+
+#[test]
+fn test_an_entry_is_in_use_by_its_files_its_settings_or_its_name() {
+    let tmp = TestDir::new("clean_in_use");
+    for dir in [".cache/app", ".config/app", ".config/linked"] {
+        make_dirs(tmp.join(dir));
+    }
+    let entry = tmp.join(".cache/app");
+    let bases = settings_bases(Some(&tmp));
+    let used = |files: &[&Path], programs: &[&str]| {
+        let running = running::InUse::of(files, programs);
+        entry_in_use(&entry, &running, Some(&tmp), &bases)
+    };
+
+    assert!(used(&[&tmp.join(".cache/app/index")], &[]));
+    assert!(used(&[&tmp.join(".config/app/state")], &[]));
+    assert!(used(&[], &["app"]));
+    assert!(!used(
+        &[&tmp.join(".config/linked/state"), &tmp.join(".cache/other")],
+        &["apple"]
+    ));
+
+    // Settings that are a link to somewhere else are followed there.
+    std::fs::remove_dir(tmp.join(".config/app")).unwrap();
+    std::os::unix::fs::symlink(tmp.join(".config/linked"), tmp.join(".config/app")).unwrap();
+    assert!(used(&[&tmp.join(".config/linked/state")], &[]));
+
+    // A link to a directory that the cache is in would count everything.
+    std::fs::remove_file(tmp.join(".config/app")).unwrap();
+    std::os::unix::fs::symlink(&*tmp, tmp.join(".config/app")).unwrap();
+    assert!(!used(&[&tmp.join("notes.txt")], &[]));
+}
+
+#[test]
+fn test_entries_in_use_are_named_when_big_and_counted_when_small() {
+    const MB: u64 = 1024 * 1024;
+    let kept = |entries: &[(&str, u64)]| -> Vec<(String, u64)> {
+        entries
+            .iter()
+            .map(|(name, size)| (name.to_string(), *size))
+            .collect()
+    };
+    let mixed = kept(&[("fish", MB), ("browser", 900 * MB), ("shaders", 2 * MB)]);
+    assert_eq!(
+        in_use_line(&mixed, false).unwrap(),
+        format!(
+            "Kept, as running programs are using them: browser ({}) and 2 smaller ({})",
+            utils::format_size(900 * MB),
+            utils::format_size(3 * MB)
+        )
+    );
+    let all = in_use_line(&mixed, true).unwrap();
+    for name in ["browser", "shaders", "fish"] {
+        assert!(all.contains(name), "{all}");
+    }
+    assert_eq!(
+        in_use_line(&kept(&[("fish", MB)]), false).unwrap(),
+        format!(
+            "Kept one small entry that a running program is using ({})",
+            utils::format_size(MB)
+        )
+    );
+    assert_eq!(in_use_line(&kept(&[("empty", 0)]), true), None);
+    assert_eq!(in_use_line(&[], false), None);
+}

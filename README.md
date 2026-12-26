@@ -74,7 +74,7 @@ $ oxiclean -A -y
   (HuggingFace, torch, whisper and others; multi-GB, and nobody clears a 40 GB model
   as routine cleanup) and application data (a JetBrains IDE's Local History, chat and
   shell histories, Spotify's offline songs) are kept silently, a folder with a browser
-  profile or a socket in it is kept and named, links are left in place, and dev-tool caches that `--dev` owns are left for `--dev` to handle
+  profile or a socket in it is kept and named, what a running program is using and links are left in place, and dev-tool caches that `--dev` owns are left for `--dev` to handle
   (with a one-line hint so you know they were skipped, unless `--dev` is part of the
   same command). Name more of your own with `--keep` or `OXICLEAN_KEEP`
   ([below](#keeping-something-in-the-cache)).
@@ -221,6 +221,9 @@ oxiclean --all --yes --quiet
 # Go deeper (more aggressive — pacman -Scc, flatpak repair, etc.)
 oxiclean --all --yes --deep
 ```
+
+`--cache` passes over what a running program is using, so close your browser first
+to clean its cache too.
 
 A dry run of the user cache (`--cache`) also names the ten biggest entries that
 would go, largest first, and says what the rest come to.
