@@ -71,9 +71,10 @@ $ oxiclean -A -y
 
 **System stuff** (the default with `--all`):
 - `~/.cache` — the obvious stuff, but it **spares what is not a cache**: model weights
-  (HuggingFace, torch, whisper; multi-GB, and nobody clears a 40 GB model as routine
-  cleanup) and application data (a JetBrains IDE's Local History, Vim's swap files) are
-  kept silently, and dev-tool caches that `--dev` owns are left for `--dev` to handle
+  (HuggingFace, torch, whisper and others; multi-GB, and nobody clears a 40 GB model
+  as routine cleanup) and application data (a JetBrains IDE's Local History, chat and
+  shell histories, Spotify's offline songs) are kept silently, a folder with a browser
+  profile in it is kept and named, and dev-tool caches that `--dev` owns are left for `--dev` to handle
   (with a one-line hint so you know they were skipped, unless `--dev` is part of the
   same command). Name more of your own with `--keep` or `OXICLEAN_KEEP`
   ([below](#keeping-something-in-the-cache)).
@@ -538,7 +539,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 630 unit tests, the 155 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 631 unit tests, the 156 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 

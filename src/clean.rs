@@ -620,9 +620,9 @@ fn pkg_cache_dir(distro: &Distro) -> Option<PathBuf> {
 //     never cleaned by `--cache` *or* `--dev`, so mentioning them (let alone
 //     hinting "clean with --dev") would be a false promise. Just kept, quietly.
 //   * `PROTECTED_STATE_DIRS` — application data stored in the cache dir that is
-//     not a cache: an IDE's Local History, an editor's swap files. Kept
-//     **silently**, like the models: nothing else removes them, so a hint
-//     would point nowhere.
+//     not a cache: an IDE's Local History, an editor's swap files, chat and
+//     shell histories, uploads still pending. Kept **silently**, like the
+//     models: nothing else removes them, so a hint would point nowhere.
 //   * `PROTECTED_DEV_DIRS` — dev-tool caches that `--dev` owns and cleans with
 //     the correct per-tool command. When one of these is present we skip it
 //     here and print a single hint pointing the user at `--dev`, unless `--dev`
@@ -630,12 +630,22 @@ fn pkg_cache_dir(distro: &Distro) -> Option<PathBuf> {
 //     `OXICLEAN_SKIP`): the hint would lead nowhere.
 //
 // All three lists together are what `partition_cache_entries` protects from
-// deletion; only the dev list drives the printed hint.
+// deletion; only the dev list drives the printed hint. An entry that is on none
+// of them is still kept when it holds a browser profile (`set_aside_profiles`).
 
 /// Model-weight caches: multi-GB downloads a user grabbed on purpose (nobody
 /// clears a 40 GB model as routine cleanup). Not "leftovers", and not something
 /// `--dev` touches either — so `--cache` keeps them silently.
-const PROTECTED_MODEL_DIRS: &[&str] = &["huggingface", "torch", "whisper"];
+const PROTECTED_MODEL_DIRS: &[&str] = &[
+    "huggingface",
+    "torch",
+    "whisper",
+    "clip",
+    "gpt4all",
+    "llama.cpp",
+    "modelscope",
+    "kagglehub",
+];
 
 /// Application data kept in the cache dir that is not a cache. Deleting a cache
 /// costs a re-download; deleting these loses work. Top-level names, spelled as
@@ -650,9 +660,38 @@ const PROTECTED_MODEL_DIRS: &[&str] = &["huggingface", "torch", "whisper"];
 ///   `directory`, `undodir` and `backupdir` at `vim/swap`, `vim/undo` and
 ///   `vim/backup` here, and the swap file is how unsaved edits come back after
 ///   a crash.
+/// * `lm-studio`: LM Studio's chats and downloaded models.
+/// * `spotify`: the songs saved for offline listening.
+/// * `zsh`: the shell history, where `HISTFILE` is set to `zsh/history`.
+/// * `cliphist`, `greenclip.history`: clipboard history.
+/// * `sessions`: the desktop sessions Xfce saved.
+/// * `obexd`: files received over Bluetooth.
+/// * `rclone`, `onedriver`: files written to a mounted drive that may not have
+///   been uploaded yet.
+/// * `rbw`: the local copy of a Bitwarden vault and its access token.
+/// * `keepassxc`: the list of recent databases and key files.
+/// * `ms-playwright-mcp`, `chrome-devtools-mcp`: browser profiles with their
+///   sign-ins.
 ///
 /// `--dev` doesn't clean them either, so like the models they are kept silently.
-const PROTECTED_STATE_DIRS: &[&str] = &["JetBrains", "Google", "vim"];
+const PROTECTED_STATE_DIRS: &[&str] = &[
+    "JetBrains",
+    "Google",
+    "vim",
+    "lm-studio",
+    "spotify",
+    "zsh",
+    "cliphist",
+    "greenclip.history",
+    "sessions",
+    "obexd",
+    "rclone",
+    "onedriver",
+    "rbw",
+    "keepassxc",
+    "ms-playwright-mcp",
+    "chrome-devtools-mcp",
+];
 
 /// Dev-tool caches that live under `~/.cache` but are owned by `--dev`. Wiping
 /// them from `--cache` would contradict `--dev`'s per-tool handling, so they're
@@ -870,6 +909,58 @@ fn partition_cache_entries(cache_dir: &Path, protected: &[String]) -> (Vec<PathB
     (to_clean, skipped)
 }
 
+/// Files that only a browser profile has: what Chromium and Firefox keep
+/// sign-ins with.
+const PROFILE_MARKS: &[&str] = &["Local State", "Login Data", "key4.db"];
+
+/// How many directories below a cache entry are looked into for them. Browser
+/// automation tools nest their profiles (`ms-playwright/daemon/<id>/<profile>`).
+const PROFILE_DEPTH: u32 = 3;
+
+/// Whether `dir` or a directory inside it, at most `depth` down, holds one of
+/// [`PROFILE_MARKS`]. Links are not followed: what lies behind one is not
+/// removed either.
+fn holds_browser_profile(dir: &Path, depth: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if depth > 0 && holds_browser_profile(&entry.path(), depth - 1) {
+                return true;
+            }
+        } else if kind.is_file() {
+            let name = entry.file_name();
+            if PROFILE_MARKS.iter().any(|mark| name == *mark) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Take out of `to_clean` the entries that hold a browser profile, and name
+/// them. A profile in a cache directory is signed-in sessions and saved
+/// passwords, which nothing downloads again.
+fn set_aside_profiles(to_clean: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
+    let mut rest = Vec::new();
+    let mut held = Vec::new();
+    for path in to_clean {
+        let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_dir());
+        match path.file_name() {
+            Some(name) if is_dir && holds_browser_profile(&path, PROFILE_DEPTH) => {
+                held.push(name.to_string_lossy().into_owned());
+            }
+            _ => rest.push(path),
+        }
+    }
+    held.sort();
+    (rest, held)
+}
+
 /// Size of a cache entry: follows the same symlink/dir/file rules as
 /// `utils::rm_contents` so the "freed" tally matches what's actually removed,
 /// which leaves out what is mounted inside it and what another user's
@@ -1046,6 +1137,13 @@ pub fn user_cache(
     let protected = with_kept(protected, &added);
     let (to_clean, skipped) = partition_cache_entries(real_cache, &protected);
     keep::say_kept(&added, &skipped);
+    let (to_clean, profiles) = set_aside_profiles(to_clean);
+    if !profiles.is_empty() {
+        utils::skip(&format!(
+            "Kept, as browser sign-ins are inside: {}",
+            profiles.join(", ")
+        ));
+    }
 
     // Only announce the skip when a dev-tool cache was actually spared, and
     // point the user at the flag that *can* clean it. Model caches (HuggingFace,

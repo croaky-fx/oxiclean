@@ -556,6 +556,34 @@ fn test_a_json_run_reports_what_it_removed() {
     home.assert_kept(&["Documents/thesis.txt"], &out);
 }
 
+/// Sign-ins, histories and uploads that live in the cache directory stay, and a
+/// profile nobody listed is found by what is in it and named.
+#[test]
+fn test_cache_run_keeps_sign_ins_and_histories() {
+    let home = Home::new("keep_sign_ins");
+    let kept = [
+        ".cache/spotify/Storage/song.file",
+        ".cache/zsh/history",
+        ".cache/greenclip.history",
+        ".cache/rclone/vfs/remote/pending.txt",
+        ".cache/ms-playwright/mcp-chrome-profile/Local State",
+        ".cache/ms-playwright/mcp-chrome-profile/Default/Cookies",
+    ];
+    for rel in kept {
+        home.put(rel);
+    }
+    home.put(".cache/thumbnails/large/x.png");
+
+    let out = home.run_ok(&["--cache", "--yes"]);
+    home.assert_kept(&kept, &out);
+    home.assert_removed(&[".cache/thumbnails/large/x.png"], &out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("browser sign-ins are inside: ms-playwright"),
+        "{said}"
+    );
+}
+
 // ── What --cache keeps: --keep and OXICLEAN_KEEP ──
 
 /// A home with a cache of a few entries and a document, each file 4 KiB.

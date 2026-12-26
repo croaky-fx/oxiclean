@@ -440,7 +440,16 @@ fn test_protected_list_covers_models_and_dev_caches() {
     // The two model caches whose loss is catastrophic must stay in the model
     // list; representative dev caches must stay in the dev list. This guards
     // against anyone quietly dropping an entry from either.
-    for must in ["huggingface", "torch", "whisper"] {
+    for must in [
+        "huggingface",
+        "torch",
+        "whisper",
+        "clip",
+        "gpt4all",
+        "llama.cpp",
+        "modelscope",
+        "kagglehub",
+    ] {
         assert!(
             PROTECTED_MODEL_DIRS.contains(&must),
             "{must} must stay in the protected model list"
@@ -449,7 +458,24 @@ fn test_protected_list_covers_models_and_dev_caches() {
     // Where an application keeps work that exists nowhere else: an IDE's
     // Local History (JetBrains, and Android Studio under Google) and Vim's
     // swap, undo and backup files. Not caches that come back.
-    for must in ["JetBrains", "Google", "vim"] {
+    for must in [
+        "JetBrains",
+        "Google",
+        "vim",
+        "lm-studio",
+        "spotify",
+        "zsh",
+        "cliphist",
+        "greenclip.history",
+        "sessions",
+        "obexd",
+        "rclone",
+        "onedriver",
+        "rbw",
+        "keepassxc",
+        "ms-playwright-mcp",
+        "chrome-devtools-mcp",
+    ] {
         assert!(
             PROTECTED_STATE_DIRS.contains(&must),
             "{must} must stay in the protected application-state list"
@@ -716,6 +742,61 @@ fn test_partition_never_selects_protected_for_deletion() {
         "huggingface model cache must NEVER be selected for deletion"
     );
     assert!(skipped.contains(&"huggingface".to_string()));
+}
+
+#[test]
+fn test_an_entry_holding_a_browser_profile_is_set_aside() {
+    use std::fs;
+    let base = TestDir::new("profiles");
+    let file = |rel: &str| {
+        let path = base.join(rel);
+        make_dirs(path.parent().unwrap());
+        fs::write(path, b"x").unwrap();
+    };
+    file("chromium-profile/Local State");
+    file("nested/daemon/0a1b/ud-chrome/Local State");
+    file("firefox-profile/default/key4.db");
+    file("signed-in/Default/Login Data");
+    file("chromium/Default/Cache/Cache_Data/f_000001");
+    file("too-deep/a/b/c/d/Local State");
+    file("elsewhere/Local State");
+    make_dirs(base.join("linked"));
+    std::os::unix::fs::symlink(base.join("elsewhere"), base.join("linked/profile")).unwrap();
+    std::os::unix::fs::symlink(base.join("chromium-profile"), base.join("a-link")).unwrap();
+    // A directory of that name is not the file a browser writes.
+    make_dirs(base.join("folder-named-so/Local State"));
+
+    let entries: Vec<PathBuf> = [
+        "chromium-profile",
+        "nested",
+        "firefox-profile",
+        "signed-in",
+        "chromium",
+        "too-deep",
+        "linked",
+        "a-link",
+        "folder-named-so",
+    ]
+    .iter()
+    .map(|name| base.join(name))
+    .collect();
+    let (rest, held) = set_aside_profiles(entries);
+
+    assert_eq!(
+        held,
+        ["chromium-profile", "firefox-profile", "nested", "signed-in"]
+    );
+    assert_eq!(
+        rest,
+        [
+            "chromium",
+            "too-deep",
+            "linked",
+            "a-link",
+            "folder-named-so"
+        ]
+        .map(|name| base.join(name))
+    );
 }
 
 #[test]

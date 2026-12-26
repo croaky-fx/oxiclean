@@ -15,8 +15,11 @@ unit test that fails loudly if a refactor breaks it.
 
 | Kept | Why |
 |---|---|
-| `~/.cache/huggingface`, `~/.cache/torch`, `~/.cache/whisper` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
+| `huggingface`, `torch`, `whisper`, `clip`, `gpt4all`, `llama.cpp`, `modelscope`, `kagglehub` in `~/.cache` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | `~/.cache/JetBrains`, `~/.cache/Google`, `~/.cache/vim` | Application data that sits in the cache directory but is not a cache. JetBrains IDEs keep their Local History there, the edit record that rolls a file back without a commit. Android Studio is built on the same platform and keeps its system directory under `Google`. Arch's Vim package points Vim's swap, undo and backup directories at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash. Kept silently, since neither `--cache` nor `--dev` removes them. |
+| `lm-studio`, `spotify`, `zsh`, `cliphist`, `greenclip.history`, `sessions`, `obexd` in `~/.cache` | Chats, offline songs, shell and clipboard history, saved Xfce sessions, files received over Bluetooth. |
+| `rclone`, `onedriver`, `rbw`, `keepassxc` in `~/.cache` | Uploads that may still be waiting, a Bitwarden vault's local copy and token, KeePassXC's recent files. |
+| `ms-playwright-mcp`, `chrome-devtools-mcp`, and any entry of `~/.cache` with a browser profile in it | Signed-in sessions and saved passwords. A profile is recognised by its `Local State`, `Login Data` or `key4.db`, up to three directories down, and the run names what it kept for that reason. The whole entry stays, browser downloads beside the profile included. |
 | Entries of `~/.cache` you name with `--keep` or `OXICLEAN_KEEP` | Yours to say: an application's data that you would rather not lose, or a cache that is slow to build up. The list only adds to the ones above and cannot replace them, so no setting can make `--cache` remove what it would have kept. `--cache` removes whole entries of the directory, so a path inside one keeps the entry it lies in, and a path outside the directory keeps nothing. An entry that cannot be understood (`..`, `~name`) stops the run before anything is removed, since passing it over would delete what it was written to keep. |
 | Tools you leave out with `--skip` or `OXICLEAN_SKIP` | Environments that link into a cache break when the cache is cleaned. oxiclean sees the usual settings for it (uv's `UV_LINK_MODE` and `uv.toml`, conda's `allow_softlinks` and `always_softlink`) and holds back, but not what one project or command set. A tool that is left out is not looked at or started, so nothing of it is measured, cleaned or mentioned, with or without `--deep`. Names only take something out of a run, and no setting turns an operation on. A name that nothing is called stops the run before anything is removed. |
 | `~/.cargo/bin` | Your installed binaries (`cargo-watch`, `rustfmt`), not a cache. |
@@ -663,7 +666,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-630 unit tests, 62 tests of the command line (`tests/cli_test.rs`) and 93 that run
+631 unit tests, 63 tests of the command line (`tests/cli_test.rs`) and 93 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:
@@ -683,7 +686,8 @@ regression guards:
 - What builds read from, or took work to make (Yarn Berry, Go, Gradle, Maven, NuGet,
   ccache, old gem versions), is only cleaned with `--deep`
 - `--cache` never selects a model cache (HuggingFace, torch, whisper) or
-  application data (JetBrains, Android Studio, Vim), and never says `--dev` can
+  application data (JetBrains, Android Studio, Vim, histories, a browser
+  profile), and never says `--dev` can
   clean either (it can't)
 - `--all` never enables `--dev` or `--trim`
 - trizen's clean stays scoped to the AUR cache, so a plain run cannot wipe every

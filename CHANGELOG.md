@@ -16,6 +16,14 @@
   `condarc` could have moved them, and it still does the cleaning.
 
 ### Fixed
+- `--cache` no longer deletes sign-ins, histories and unsent files that sit in
+  the cache: LM Studio's chats, Spotify's offline songs, zsh and clipboard
+  history, rclone's and onedriver's pending uploads, rbw, KeePassXC, saved Xfce
+  sessions, files received over Bluetooth, and any folder with a browser
+  profile in it, such as the ones Playwright and chrome-devtools-mcp log in
+  with.
+- `--cache` keeps the models of GPT4All, llama.cpp, CLIP, ModelScope and
+  KaggleHub.
 - `--dev` measures every conda package cache that `conda clean` empties, not only
   the first. Where the first was empty, as with a system-wide conda, nothing was
   listed and `conda clean` was never run.
