@@ -160,3 +160,13 @@ fn test_a_file_held_by_a_program_of_the_user_is_in_use() {
         .holds(&tmp.join("entry")));
     end(child);
 }
+
+#[test]
+fn test_a_sandbox_names_its_application() {
+    let info = "[Application]\nname=org.vinegarhq.Sober\nruntime=runtime/x/y/z\n";
+    assert_eq!(flatpak_app(info), Some("org.vinegarhq.Sober"));
+    assert_eq!(flatpak_app("[Instance]\ninstance-id=1\n"), None);
+    let used = InUse::of(&[], &[]).with_flatpak("org.vinegarhq.Sober");
+    assert!(used.runs_flatpak("org.vinegarhq.Sober"));
+    assert!(!used.runs_flatpak("org.vinegarhq"));
+}

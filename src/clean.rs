@@ -1,11 +1,13 @@
 use colored::Colorize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::FileType;
 use std::io::IsTerminal;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use crate::apps;
 use crate::detect::{AurHelper, Distro, Privilege};
 use crate::keep;
 use crate::mounts::Mounts;
@@ -1124,6 +1126,131 @@ fn in_use_line(kept: &[(String, u64)], verbose: bool) -> Option<String> {
     })
 }
 
+/// An application that keeps caches outside the cache directory.
+struct App {
+    /// The directory's name in `~/.config`, or the flatpak's ID.
+    name: String,
+    /// The directory that holds all the application keeps there.
+    dir: PathBuf,
+    flatpak: bool,
+}
+
+/// What `--cache` finds of the caches that applications keep elsewhere.
+#[derive(Default)]
+struct AppCaches {
+    /// What may be removed, each with whose it is.
+    found: Vec<(PathBuf, Rc<App>)>,
+    /// The applications the keep list left out, with where each was written.
+    kept: Vec<(String, keep::Origin)>,
+    /// Entries of a flatpak's cache kept for what they are, as `id/name`.
+    profiles: Vec<String>,
+    links: Vec<String>,
+}
+
+/// The caches of the applications in `~/.config` and `~/.var/app`: the cache
+/// folders of Chromium and of what is built on it, and everything in a flatpak's
+/// own cache directory, which is held to what `spared` keeps in `~/.cache`.
+fn app_caches(home: &Path, spared: &[String], keep: &keep::List, mounts: &Mounts) -> AppCaches {
+    // Not through a link: what it leads to is not the flatpak's.
+    let real_dir = |dir: &Path| std::fs::symlink_metadata(dir).is_ok_and(|md| md.is_dir());
+    let mut caches = AppCaches::default();
+    for (root, flatpak) in [(".config", false), (".var/app", true)] {
+        let written = home.join(root);
+        let Ok(root) = std::fs::canonicalize(&written) else {
+            continue;
+        };
+        // A person may write a path as it is named or as it really is.
+        let bases = [written.as_path(), root.as_path()];
+        let held = keep.held(&bases, Some(home));
+        for (name, dir) in apps::directories_in(&root) {
+            if mounts.is_mount_point(&dir) {
+                continue;
+            }
+            let asked = held.iter().find(|(entry, held)| {
+                entry.covers(&bases, Some(home))
+                    || *held == keep::Held::Everything
+                    || held.entry() == Some(name.as_str())
+            });
+            let mut found = Vec::new();
+            if !flatpak {
+                found = apps::chromium_caches(&dir, mounts);
+            } else {
+                let config = dir.join("config");
+                if real_dir(&config) && !mounts.is_mount_point(&config) {
+                    for (_, app) in apps::directories_in(&config) {
+                        found.extend(apps::chromium_caches(&app, mounts));
+                    }
+                }
+            }
+            let cache = dir.join("cache");
+            if flatpak && real_dir(&cache) {
+                let (entries, _) = partition_cache_entries(&cache, spared);
+                let (entries, profiles) = set_aside_profiles(entries);
+                let (entries, links) = set_aside_links(entries);
+                let within = |entry: &String| format!("{name}/{entry}");
+                caches.profiles.extend(profiles.iter().map(within));
+                caches.links.extend(links.iter().map(within));
+                found.extend(entries);
+            }
+            if found.is_empty() {
+                continue;
+            }
+            if let Some((entry, _)) = asked {
+                caches.kept.push((name, entry.origin));
+                continue;
+            }
+            let app = Rc::new(App { name, dir, flatpak });
+            caches
+                .found
+                .extend(found.into_iter().map(|path| (path, Rc::clone(&app))));
+        }
+    }
+    caches
+}
+
+/// Whether a running program is using the caches of `app`.
+fn app_in_use(app: &App, running: &running::InUse, home: Option<&Path>, bases: &[PathBuf]) -> bool {
+    if app.flatpak {
+        running.runs_flatpak(&app.name) || running.holds(&app.dir)
+    } else {
+        entry_in_use(&app.dir, running, home, bases)
+    }
+}
+
+/// The name that `path` goes by in a list: its application's, or its own as an
+/// entry of the cache directory.
+fn listed_as(path: &Path, apps: &HashMap<PathBuf, Rc<App>>) -> String {
+    match apps.get(path) {
+        Some(app) => app.name.clone(),
+        None => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string()),
+    }
+}
+
+/// What a dry run names: the entries of the cache directory as they are, and
+/// the caches of each application as one.
+fn for_preview(
+    sized: &[(PathBuf, u64, bool)],
+    apps: &HashMap<PathBuf, Rc<App>>,
+) -> Vec<(PathBuf, u64, bool)> {
+    let mut entries = Vec::new();
+    let mut of_apps: BTreeMap<&str, u64> = BTreeMap::new();
+    for (path, size, is_dir) in sized {
+        match apps.get(path) {
+            Some(app) => *of_apps.entry(&app.name).or_default() += size,
+            None => entries.push((path.clone(), *size, *is_dir)),
+        }
+    }
+    entries.extend(
+        of_apps
+            .into_iter()
+            .map(|(name, size)| (PathBuf::from(format!("{name} (app cache)")), size, true)),
+    );
+    entries
+}
+
 /// A cache the user moved with `XDG_CACHE_HOME` is a directory we know nothing
 /// about except that the environment says to empty it. A wrong value there is
 /// the one way this operation destroys more than a cache, and no check can tell
@@ -1246,18 +1373,38 @@ pub fn user_cache(
         ));
         return 0;
     }
-    let added = keep::names_to_add(&asked, &protected);
+    let mut added = keep::names_to_add(&asked, &protected);
     let protected = with_kept(protected, &added);
-    let (to_clean, skipped) = partition_cache_entries(real_cache, &protected);
+    let (to_clean, mut skipped) = partition_cache_entries(real_cache, &protected);
+    let mut of_apps = home
+        .as_deref()
+        .map(|home| app_caches(Path::new(home), &protected, keep, &mounts))
+        .unwrap_or_default();
+    // A cache directory that was moved in among them is cleaned as itself.
+    of_apps
+        .found
+        .retain(|(path, _)| !path.starts_with(real_cache));
+    for (name, origin) in of_apps.kept {
+        if !added.iter().any(|(known, _)| *known == name) {
+            added.push((name.clone(), origin));
+        }
+        skipped.push(name);
+    }
     keep::say_kept(&added, &skipped);
-    let (to_clean, profiles) = set_aside_profiles(to_clean);
+    let (mut to_clean, mut profiles) = set_aside_profiles(to_clean);
+    profiles.extend(of_apps.profiles);
     if !profiles.is_empty() {
         utils::skip(&format!(
             "Kept, as browser sign-ins are inside: {}",
             profiles.join(", ")
         ));
     }
-    let (to_clean, links) = set_aside_links(to_clean);
+    let (rest, mut links) = set_aside_links(std::mem::take(&mut to_clean));
+    links.extend(of_apps.links);
+    let mut to_clean = rest;
+    let apps: HashMap<PathBuf, Rc<App>> = of_apps.found.into_iter().collect();
+    to_clean.extend(apps.keys().cloned());
+    to_clean.sort();
     if !links.is_empty() {
         utils::skip(&format!(
             "Left in place, as they are links: {}",
@@ -1314,8 +1461,8 @@ pub fn user_cache(
                 socket |= kind.is_socket();
                 scanning.file();
             });
-            if let Some(name) = p.file_name().filter(|_| socket) {
-                sockets.push(name.to_string_lossy().into_owned());
+            if socket {
+                sockets.push(listed_as(&p, &apps));
                 return None;
             }
             Some((p, size, is_real_dir))
@@ -1325,36 +1472,60 @@ pub fn user_cache(
     utils::mention_foreign(&theirs);
     if !sockets.is_empty() {
         sockets.sort();
+        sockets.dedup();
         utils::skip(&format!(
             "Kept, as a socket is inside: {}",
             sockets.join(", ")
         ));
     }
 
-    // Looked at after the measuring, which can take a while, so that it is as
-    // close to the removal as it can be.
-    let running =
-        match std::fs::metadata(real_cache).and_then(|cache| running::InUse::read(cache.uid())) {
-            Ok(running) => running,
-            Err(why) => {
-                utils::error(&format!(
-                    "Could not read the list of running programs ({why}), so {} was left alone",
-                    cache.display()
-                ));
+    // A moved cache is asked about before the running programs are looked at:
+    // the question waits as long as the person likes.
+    let mut sized = sized;
+    if relocated && !dry_run {
+        let of_cache = |path: &PathBuf| !apps.contains_key(path);
+        let any = sized
+            .iter()
+            .any(|(path, size, _)| *size > 0 && of_cache(path));
+        if !(any && relocated_cache_allowed(&cache, yes)) {
+            // The question is about the directory that was moved, and no other.
+            sized.retain(|(path, _, _)| !of_cache(path));
+            if any && sized.is_empty() {
                 return 0;
             }
-        };
+        }
+    }
+
+    // Looked at after the measuring, which can take a while, so that it is as
+    // close to the removal as it can be.
+    let running = match roots::effective_ids()
+        .ok_or_else(|| std::io::Error::other("it cannot be told who is running this"))
+        .and_then(|ids| running::InUse::read(ids.uid))
+    {
+        Ok(running) => running,
+        Err(why) => {
+            utils::error(&format!(
+                "Could not read the list of running programs ({why}), so {} was left alone",
+                cache.display()
+            ));
+            return 0;
+        }
+    };
     let home = home.as_deref().map(Path::new);
     let bases = settings_bases(home);
-    let (used, sized): (Vec<_>, Vec<_>) = sized
-        .into_iter()
-        .partition(|(path, _, _)| entry_in_use(path, &running, home, &bases));
-    let used: Vec<(String, u64)> = used
-        .into_iter()
-        .filter_map(|(path, size, _)| {
-            Some((path.file_name()?.to_string_lossy().into_owned(), size))
-        })
-        .collect();
+    let (used, sized): (Vec<_>, Vec<_>) =
+        sized
+            .into_iter()
+            .partition(|(path, _, _)| match apps.get(path) {
+                Some(app) => app_in_use(app, &running, home, &bases),
+                None => entry_in_use(path, &running, home, &bases),
+            });
+    // An application's caches and its entry in the cache directory are one line.
+    let mut by_name: BTreeMap<String, u64> = BTreeMap::new();
+    for (path, size, _) in &used {
+        *by_name.entry(listed_as(path, &apps)).or_default() += size;
+    }
+    let used: Vec<(String, u64)> = by_name.into_iter().collect();
     let in_use = in_use_line(&used, utils::is_verbose());
     if let Some(line) = &in_use {
         utils::skip(line);
@@ -1370,22 +1541,32 @@ pub fn user_cache(
         return 0;
     }
 
+    let mut with_caches: Vec<&str> = sized
+        .iter()
+        .filter(|(_, size, _)| *size > 0)
+        .filter_map(|(path, _, _)| Some(apps.get(path)?.name.as_str()))
+        .collect();
+    with_caches.sort_unstable();
+    with_caches.dedup();
+    if !with_caches.is_empty() {
+        utils::info(&format!(
+            "App caches, which --keep leaves out: {}",
+            with_caches.join(", ")
+        ));
+    }
+
     if dry_run {
         utils::info(&format!(
             "[DRY RUN] Would free {}",
             utils::format_size(clean_size)
         ));
-        say_preview(&sized);
+        say_preview(&for_preview(&sized, &apps));
         if relocated {
             utils::info(&format!(
                 "XDG_CACHE_HOME moves the cache to {}; a real run asks first (or needs --yes)",
                 cache.display()
             ));
         }
-        return 0;
-    }
-
-    if relocated && !relocated_cache_allowed(&cache, yes) {
         return 0;
     }
 

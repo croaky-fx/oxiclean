@@ -338,6 +338,14 @@ fn keep_rows(
     let mut bases: Vec<&Path> = dir.into_iter().collect();
     bases.extend(real.as_deref().filter(|real| Some(*real) != dir));
 
+    // Whether an application of that name has a directory of its own, where
+    // `--cache` looks for caches.
+    let has_app = |name: &str| {
+        home.is_some_and(|home| {
+            exists(&home.join(".config").join(name)) || exists(&home.join(".var/app").join(name))
+        })
+    };
+
     for entry in list.entries() {
         let (status, detail) = match dir {
             None => (
@@ -358,6 +366,10 @@ fn keep_rows(
                     (_, Some(name), _) if clean::is_spared_anyway(name) => {
                         ("kept_anyway", format!("--cache never removes {name}"))
                     }
+                    (_, Some(name), _) if !exists(&dir.join(name)) && has_app(name) => (
+                        "kept",
+                        format!("keeps the caches that {name} has outside the cache directory"),
+                    ),
                     (_, Some(name), _) if !exists(&dir.join(name)) => {
                         ("not_there", format!("no {name} in the cache directory"))
                     }
@@ -372,10 +384,14 @@ fn keep_rows(
                         "whole_cache",
                         "the cache directory itself: nothing would be cleaned".to_string(),
                     ),
-                    (_, None, _) => (
-                        "outside_cache",
-                        "not in the cache directory, which is all --cache cleans".to_string(),
-                    ),
+                    (_, None, _) => match kept_of_apps(entry, home, &has_app) {
+                        Some(detail) => ("kept", detail),
+                        None => (
+                            "outside_cache",
+                            "not in the cache directory, nor a directory of an application"
+                                .to_string(),
+                        ),
+                    },
                 }
             }
         };
@@ -386,6 +402,33 @@ fn keep_rows(
         });
     }
     rows
+}
+
+/// What a path outside the cache directory keeps of the caches that applications
+/// have elsewhere, if anything.
+fn kept_of_apps(
+    entry: &keep::Entry,
+    home: Option<&Path>,
+    has_app: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let home = home?;
+    // A bare name is read the same against any directory, and was already.
+    if !entry.given.starts_with(['/', '~']) {
+        return None;
+    }
+    [".config", ".var/app"].iter().find_map(|root| {
+        let written = home.join(root);
+        let real = std::fs::canonicalize(&written).unwrap_or_else(|_| written.clone());
+        let bases = [written.as_path(), real.as_path()];
+        if entry.covers(&bases, Some(home)) {
+            return Some("keeps the caches of every application under it".to_string());
+        }
+        let held = entry.held(&bases, Some(home));
+        let name = held.entry().filter(|name| has_app(name))?;
+        Some(format!(
+            "keeps the caches that {name} has outside the cache directory"
+        ))
+    })
 }
 
 /// What `OXICLEAN_SKIP` comes to. Every name is written out, because a mistyped

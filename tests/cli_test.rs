@@ -712,6 +712,102 @@ fn test_cache_run_keeps_what_running_programs_use() {
     );
 }
 
+// ── What --cache clears outside ~/.cache ──
+
+#[test]
+fn test_cache_run_clears_the_caches_apps_keep_elsewhere() {
+    let home = Home::new("app_caches");
+    let cleared = [
+        ".config/editor-fixture/Cache/Cache_Data/entry",
+        ".var/app/org.fixture.App/cache/assets/blob",
+        ".var/app/org.fixture.App/config/web/Code Cache/js/index",
+        ".cache/idle-fixture/blob",
+    ];
+    let kept = [
+        ".config/editor-fixture/Cookies",
+        ".config/editor-fixture/Service Worker/CacheStorage/site",
+        ".config/open-fixture/Cache/Cache_Data/entry",
+        ".config/open-fixture/state",
+        ".config/named-fixture/Cache/Cache_Data/entry",
+        ".var/app/org.fixture.App/data/save",
+    ];
+    for rel in cleared.iter().chain(&kept) {
+        home.put(rel);
+    }
+    let _running = Running::new(
+        Path::new("/bin/sh"),
+        "exec 3<\"$1\"; ",
+        &home.path(".config/open-fixture/state"),
+    );
+    let args = ["--cache", "--keep", "named-fixture"];
+
+    let doctor = run_with_keep(
+        &home,
+        &["--doctor"],
+        "~/.config/named-fixture:editor-fixture",
+    );
+    let said = stdout(&doctor);
+    let above = run_with_keep(&home, &["--doctor"], "~/.config");
+    assert!(
+        stdout(&above).contains("~/.config: keeps the caches of every application under it"),
+        "{}",
+        report(&above)
+    );
+    for line in [
+        "~/.config/named-fixture: keeps the caches that named-fixture has outside",
+        "editor-fixture: keeps the caches that editor-fixture has outside",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+
+    let dry = home.run_ok(&[&args[..], &["--dry-run"]].concat());
+    let said = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        said.contains("App caches, which --keep leaves out: editor-fixture, org.fixture.App"),
+        "{said}"
+    );
+    assert!(said.contains("editor-fixture (app cache)"), "{said}");
+    home.assert_kept(&cleared, &dry);
+
+    let out = home.run_ok(&[&args[..], &["--yes"]].concat());
+    home.assert_kept(&kept, &out);
+    home.assert_removed(&cleared, &out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("Kept because of --keep: named-fixture"),
+        "{said}"
+    );
+}
+
+#[test]
+fn test_a_no_to_a_moved_cache_is_not_a_no_to_app_caches() {
+    let home = Home::new("moved_and_apps");
+    let app = ".config/editor-fixture/Cache/Cache_Data/entry";
+    let run = || {
+        home.oxiclean(&["--cache"])
+            .env("XDG_CACHE_HOME", home.path("moved"))
+            .output()
+            .unwrap()
+    };
+
+    // Nothing but an empty file in it: nothing to ask about, and it stays.
+    home.put(app);
+    fs::create_dir_all(home.path("moved")).unwrap();
+    fs::write(home.path("moved/empty"), b"").unwrap();
+    let out = run();
+    home.assert_kept(&["moved/empty"], &out);
+    home.assert_removed(&[app], &out);
+    assert!(!stdout(&out).contains("[y/N]"), "{}", report(&out));
+
+    // No one says yes to the moved cache.
+    home.put(app);
+    home.put("moved/idle-fixture/blob");
+    let out = run();
+    home.assert_kept(&["moved/idle-fixture/blob", "moved/empty"], &out);
+    home.assert_removed(&[app], &out);
+    assert!(stdout(&out).contains("Left alone"), "{}", report(&out));
+}
+
 // ── What --cache keeps: --keep and OXICLEAN_KEEP ──
 
 /// A home with a cache of a few entries and a document, each file 4 KiB.
@@ -1036,7 +1132,7 @@ fn test_the_doctor_says_what_each_entry_of_the_keep_list_comes_to() {
             "mozila: no mozila in the cache directory",
             "~/.cache/thumbnails/large: keeps all of thumbnails: --cache keeps or removes a whole entry",
             "~/.cache/webshell-fixture/Default: keeps all of webshell-fixture: --cache keeps or removes a whole entry",
-            "/etc: not in the cache directory, which is all --cache cleans",
+            "/etc: not in the cache directory, nor a directory of an application",
             "huggingface: --cache never removes huggingface",
             "uv: --cache leaves uv alone anyway, and --dev still cleans it; --skip uv stops that",
         ],

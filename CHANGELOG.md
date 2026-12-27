@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Added
+- `--cache` also clears the caches apps keep outside `~/.cache`: the cache
+  folders of Chromium and Electron apps in `~/.config`, such as Discord's and
+  VS Code's, and flatpak apps' own caches in `~/.var/app`. Sign-ins, settings and
+  site data are left, as is an app that is running. `--keep discord` leaves one
+  out.
 - On a terminal, `--cache` counts the files as it measures them, so a large cache
   on a slow disk does not look like a hang.
 - `--dev` empties rustup's `tmp`, where interrupted installs leave their files.
@@ -31,9 +36,9 @@
 - `--cache` leaves an entry that is a link, so a cache moved to another disk
   stays moved, and an entry with a socket in it, so running programs can still
   be reached.
-- `--cache` leaves an entry that a running program is using, such as a browser's:
-  one it has files of open, one whose settings it has open, or one that carries
-  its name. The big ones are named and the rest counted; `--verbose` names all.
+- `--cache` leaves what a running program is using, such as an open browser's
+  cache. The big ones are named and the rest counted, and `--verbose` names them
+  all.
 - `--cache` keeps the models of GPT4All, llama.cpp, CLIP, ModelScope and
   KaggleHub.
 - `--dev` measures every conda package cache that `conda clean` empties, not only

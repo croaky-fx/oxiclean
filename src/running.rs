@@ -49,6 +49,7 @@ fn locked_inodes(table: &str) -> HashSet<u64> {
 pub(crate) struct InUse {
     files: BTreeSet<PathBuf>,
     programs: BTreeSet<String>,
+    flatpaks: BTreeSet<String>,
 }
 
 impl InUse {
@@ -76,6 +77,11 @@ impl InUse {
             .is_some_and(|found| found.starts_with(path))
     }
 
+    /// Whether one of them belongs to the flatpak application `id`.
+    pub(crate) fn runs_flatpak(&self, id: &str) -> bool {
+        self.flatpaks.contains(id)
+    }
+
     /// Whether one of them is called `name`, or `name-` and more, in any case of
     /// letters.
     pub(crate) fn runs(&self, name: &str) -> bool {
@@ -96,8 +102,19 @@ impl InUse {
         InUse {
             files: files.iter().map(|path| path.to_path_buf()).collect(),
             programs: programs.iter().map(|name| name.to_string()).collect(),
+            flatpaks: BTreeSet::new(),
         }
     }
+
+    pub(crate) fn with_flatpak(mut self, id: &str) -> InUse {
+        self.flatpaks.insert(id.to_string());
+        self
+    }
+}
+
+/// The application that a `.flatpak-info` file says a sandbox is running.
+fn flatpak_app(info: &str) -> Option<&str> {
+    info.lines().find_map(|line| line.strip_prefix("name="))
 }
 
 /// The files that a `maps` table lists: the path is what a line ends with, from
@@ -151,6 +168,12 @@ impl Process {
         ];
         for name in names.into_iter().flatten() {
             in_use.programs.insert(name.trim_end().to_lowercase());
+        }
+        // A sandbox says which application it is at its own root.
+        if let Ok(info) = fs::read_to_string(self.0.join("root/.flatpak-info")) {
+            in_use
+                .flatpaks
+                .extend(flatpak_app(&info).map(str::to_string));
         }
         in_use.files.extend(exe);
         in_use.files.extend(fs::read_link(self.0.join("cwd")).ok());

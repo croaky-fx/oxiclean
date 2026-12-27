@@ -3,6 +3,8 @@
 //! `--cache` empties the cache directory one top-level entry at a time and spares
 //! a few by name (see `clean::protected_cache_names`). This list adds to those,
 //! and only adds: nothing in it makes `--cache` remove what it would have kept.
+//! It also leaves out applications whose caches are elsewhere (see [`crate::apps`]),
+//! by name or by a path into their directory.
 //!
 //! An entry is a name in the cache directory (`mozilla`) or a path
 //! (`~/.cache/mozilla`, `/home/ann/.cache/mozilla/firefox`), and entries are
@@ -13,7 +15,7 @@
 //! The list protects, so one that cannot be understood stops the run: passing it
 //! over would remove what it was written to keep.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::utils;
 
@@ -62,7 +64,7 @@ pub(crate) enum Held {
     Within(String),
     /// The cache directory itself.
     Everything,
-    /// Somewhere else. `--cache` does not go there, so there is nothing to keep.
+    /// Somewhere else, so it names nothing in this directory.
     Outside,
 }
 
@@ -137,17 +139,28 @@ impl List {
 }
 
 impl Entry {
+    /// The entry with its `~` written out, or `None` when there is no home to
+    /// write it with.
+    fn path(&self, home: Option<&Path>) -> Option<PathBuf> {
+        let given = self.given.as_str();
+        if given == "~" || given.starts_with("~/") {
+            Some(home?.join(given[1..].trim_start_matches('/')))
+        } else {
+            Some(PathBuf::from(given))
+        }
+    }
+
+    /// Whether this is the path of one of `dirs`, or of a directory above one.
+    pub(crate) fn covers(&self, dirs: &[&Path], home: Option<&Path>) -> bool {
+        self.path(home)
+            .is_some_and(|path| path.is_absolute() && dirs.iter().any(|dir| dir.starts_with(&path)))
+    }
+
     /// What this entry comes to (see [`List::held`]). A path is read as it is
     /// written: a link in it is not followed.
     pub(crate) fn held(&self, bases: &[&Path], home: Option<&Path>) -> Held {
-        let given = self.given.as_str();
-        let path = if given == "~" || given.starts_with("~/") {
-            match home {
-                Some(home) => home.join(given[1..].trim_start_matches('/')),
-                None => return Held::Outside,
-            }
-        } else {
-            Path::new(given).to_path_buf()
+        let Some(path) = self.path(home) else {
+            return Held::Outside;
         };
         if path.is_absolute() {
             return bases

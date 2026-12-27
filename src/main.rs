@@ -1,3 +1,4 @@
+mod apps;
 mod clean;
 mod detect;
 mod dev;
@@ -81,7 +82,7 @@ impl SystemInfo {
         oxiclean --generate-completion bash > ~/.local/share/bash-completion/completions/oxiclean"
 )]
 struct Cli {
-    /// Clean user cache (~/.cache)
+    /// Clean user cache (~/.cache and the caches apps keep elsewhere)
     #[arg(short = 'c', long)]
     cache: bool,
 

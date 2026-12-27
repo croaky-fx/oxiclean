@@ -2829,3 +2829,133 @@ fn test_entries_in_use_are_named_when_big_and_counted_when_small() {
     assert_eq!(in_use_line(&kept(&[("empty", 0)]), true), None);
     assert_eq!(in_use_line(&[], false), None);
 }
+
+// ── The caches that applications keep outside ~/.cache ──
+
+fn app_home(name: &str, files: &[&str]) -> TestDir {
+    let home = TestDir::new(name);
+    for file in files {
+        let path = home.join(file);
+        make_dirs(path.parent().unwrap());
+        std::fs::write(path, b"x").unwrap();
+    }
+    home
+}
+
+fn found_in(home: &Path, caches: &AppCaches) -> Vec<String> {
+    let mut found: Vec<String> = caches
+        .found
+        .iter()
+        .map(|(path, _)| path.strip_prefix(home).unwrap().display().to_string())
+        .collect();
+    found.sort();
+    found
+}
+
+const APP_FILES: [&str; 7] = [
+    ".config/editor/Cache/Cache_Data/index",
+    ".config/editor/Cookies",
+    ".config/plain/settings",
+    ".var/app/org.example.Game/cache/assets/blob",
+    ".var/app/org.example.Game/cache/huggingface/model",
+    ".var/app/org.example.Game/cache/signed-in/Local State",
+    ".var/app/org.example.Game/config/web/Code Cache/js/index",
+];
+
+#[test]
+fn test_app_caches_are_found_and_what_is_spared_stays() {
+    let home = app_home("apps_found", &APP_FILES);
+    let spared = vec!["huggingface".to_string()];
+    let caches = app_caches(&home, &spared, &keep::List::default(), &Mounts::default());
+    assert_eq!(
+        found_in(&home, &caches),
+        [
+            ".config/editor/Cache",
+            ".var/app/org.example.Game/cache/assets",
+            ".var/app/org.example.Game/config/web/Code Cache",
+        ]
+    );
+    assert_eq!(caches.profiles, ["org.example.Game/signed-in"]);
+    assert!(caches.kept.is_empty());
+}
+
+#[test]
+fn test_an_app_is_kept_by_its_name_or_by_a_path_into_it() {
+    let home = app_home("apps_kept", &APP_FILES);
+    let path = home.join(".var/app/org.example.Game");
+    for (keep, left) in [
+        ("editor", ".var/app/org.example.Game/cache/assets"),
+        ("~/.config/editor", ".var/app/org.example.Game/cache/assets"),
+        ("org.example.Game", ".config/editor/Cache"),
+        (path.to_str().unwrap(), ".config/editor/Cache"),
+    ] {
+        let list = keep::List::parse(&[keep.to_string()], None);
+        let caches = app_caches(&home, &[], &list, &Mounts::default());
+        assert_eq!(caches.kept.len(), 1, "{keep}");
+        assert!(
+            found_in(&home, &caches).contains(&left.to_string()),
+            "{keep}"
+        );
+    }
+    // A path to a cache of the same name elsewhere says nothing about the app.
+    let list = keep::List::parse(&["~/.cache/editor".to_string()], None);
+    assert!(app_caches(&home, &[], &list, &Mounts::default())
+        .kept
+        .is_empty());
+}
+
+#[test]
+fn test_a_flatpak_is_in_use_when_its_sandbox_or_its_files_are() {
+    let app = App {
+        name: "org.example.Game".to_string(),
+        dir: PathBuf::from("/h/.var/app/org.example.Game"),
+        flatpak: true,
+    };
+    let used = |running: running::InUse| app_in_use(&app, &running, None, &[]);
+    assert!(used(
+        running::InUse::of(&[], &[]).with_flatpak("org.example.Game")
+    ));
+    assert!(used(running::InUse::of(
+        &[Path::new("/h/.var/app/org.example.Game/data/save")],
+        &[]
+    )));
+    // A program of the same name on the host is another thing.
+    assert!(!used(running::InUse::of(&[], &["org.example.game"])));
+}
+
+#[test]
+fn test_keep_is_honoured_when_the_app_directories_are_reached_through_a_link() {
+    let tmp = app_home(
+        "apps_linked",
+        &["dotfiles/config/editor/Cache/Cache_Data/index"],
+    );
+    let home = tmp.join("home");
+    make_dirs(&home);
+    std::os::unix::fs::symlink(tmp.join("dotfiles/config"), home.join(".config")).unwrap();
+    let kept = |keep: &str| {
+        let list = keep::List::parse(&[keep.to_string()], None);
+        app_caches(&home, &[], &list, &Mounts::default())
+            .found
+            .is_empty()
+    };
+    // As it is named, as it really is, and a directory above it.
+    assert!(kept("~/.config/editor"));
+    assert!(kept(tmp.join("dotfiles/config/editor").to_str().unwrap()));
+    assert!(kept("~/.config"));
+    assert!(kept("~"));
+    assert!(!kept("~/Documents"));
+}
+
+#[test]
+fn test_a_config_of_a_flatpak_that_is_a_link_is_not_followed() {
+    let home = app_home(
+        "apps_linked_config",
+        &[".config/editor/Cache/Cache_Data/index"],
+    );
+    let app = home.join(".var/app/org.example.Game");
+    make_dirs(&app);
+    std::os::unix::fs::symlink(home.join(".config"), app.join("config")).unwrap();
+    let caches = app_caches(&home, &[], &keep::List::default(), &Mounts::default());
+    let owners: Vec<&str> = caches.found.iter().map(|(_, app)| &*app.name).collect();
+    assert_eq!(owners, ["editor"]);
+}

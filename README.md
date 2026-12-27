@@ -74,10 +74,15 @@ $ oxiclean -A -y
   (HuggingFace, torch, whisper and others; multi-GB, and nobody clears a 40 GB model
   as routine cleanup) and application data (a JetBrains IDE's Local History, chat and
   shell histories, Spotify's offline songs) are kept silently, a folder with a browser
-  profile or a socket in it is kept and named, what a running program is using and links are left in place, and dev-tool caches that `--dev` owns are left for `--dev` to handle
-  (with a one-line hint so you know they were skipped, unless `--dev` is part of the
-  same command). Name more of your own with `--keep` or `OXICLEAN_KEEP`
+  profile or a socket in it is kept and named, links and whatever a running program is
+  using are left in place, and dev-tool caches that `--dev` owns are left for `--dev`
+  to handle (with a one-line hint so you know they were skipped, unless `--dev` is part
+  of the same command). Name more of your own with `--keep` or `OXICLEAN_KEEP`
   ([below](#keeping-something-in-the-cache)).
+- The caches apps keep elsewhere, as part of `--cache`: the cache folders of
+  Chromium and Electron apps in `~/.config` (browsers, Discord, VS Code and the
+  like) and flatpak apps' own caches in `~/.var/app`. Sign-ins, settings and site
+  data stay, and so does everything of an app that is running.
 - Package manager cache (pacman, apt, dnf, zypper, xbps, apk, portage...)
 - Orphaned packages — things nothing depends on anymore
 - AUR helper cache (paru, yay, trizen, etc.) — *every* helper you have installed,
@@ -223,7 +228,8 @@ oxiclean --all --yes --deep
 ```
 
 `--cache` passes over what a running program is using, so close your browser first
-to clean its cache too.
+to clean its cache too. It also clears caches that apps keep in `~/.config` and
+`~/.var/app`, and names those apps; `--keep discord` leaves one out.
 
 A dry run of the user cache (`--cache`) also names the ten biggest entries that
 would go, largest first, and says what the rest come to.
@@ -285,10 +291,12 @@ export OXICLEAN_KEEP=mozilla:chromium       # for every run (~/.bashrc, ~/.zshen
 An entry is a name in the cache directory, or a path to it (`~/.cache/mozilla` is the
 same entry). The flag and the variable add up, and both only add: nothing in them can
 make `--cache` remove what it would have kept anyway. A run that kept something says
-so (`Kept because of --keep: mozilla`). It says nothing for a name that isn't in the
-cache, so a typo looks like a run with nothing to keep. `oxiclean --doctor` lists each
+so (`Kept because of --keep: mozilla`). It says nothing for a name that matches
+nothing, so a typo looks like a run with nothing to keep. `oxiclean --doctor` lists each
 entry of `OXICLEAN_KEEP` and what it comes to.
 
+- **Apps outside `~/.cache`** are kept by name, or by a path into their directory:
+  `--keep discord`, `--keep ~/.var/app/org.example.App`.
 - **It works on whole entries.** `--cache` removes the entries of `~/.cache` whole, so
   a path inside one keeps all of it: `~/.cache/mozilla/firefox` keeps everything in
   `mozilla`. `--doctor` says so for such an entry. There are no patterns.
@@ -446,7 +454,7 @@ mistyped name is what those lists are there to catch.
 
 ```
 Options:
-  -c, --cache                        Clean user cache (~/.cache)
+  -c, --cache                        Clean user cache (~/.cache and the caches apps keep elsewhere)
   -p, --packages                     Clean package manager cache
   -o, --orphans                      Remove orphaned packages
   -a, --aur                          Clean AUR helper cache (Arch-based only)
@@ -542,7 +550,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 634 unit tests, the 158 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 651 unit tests, the 161 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 
