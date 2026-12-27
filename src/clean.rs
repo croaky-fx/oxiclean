@@ -1099,16 +1099,23 @@ fn entry_in_use(
 const IN_USE_NAMED: u64 = 50 * 1024 * 1024;
 
 /// What `--cache` says of the entries it kept because programs are using them:
-/// the big ones by name and the others as a number, or all of them by name when
-/// `verbose`. `None` when nothing of any size was kept.
-fn in_use_line(kept: &[(String, u64)], verbose: bool) -> Option<String> {
+/// one line, with the big ones by name and the others as a number. When
+/// `verbose`, the line is a heading and every entry is a row under it. `None`
+/// when nothing of any size was kept.
+fn in_use_report(kept: &[(String, u64)], verbose: bool) -> Option<(String, Vec<String>)> {
     let mut kept: Vec<&(String, u64)> = kept.iter().filter(|(_, size)| *size > 0).collect();
+    if kept.is_empty() {
+        return None;
+    }
     kept.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let named = if verbose {
-        kept.len()
-    } else {
-        kept.partition_point(|(_, size)| *size >= IN_USE_NAMED)
-    };
+    if verbose {
+        let rows = kept
+            .iter()
+            .map(|(name, size)| size_row(*size, name))
+            .collect();
+        return Some(("Kept, in use:".to_string(), rows));
+    }
+    let named = kept.partition_point(|(_, size)| *size >= IN_USE_NAMED);
     let (named, rest) = kept.split_at(named);
     let rest_size = utils::format_size(rest.iter().map(|(_, size)| size).sum());
     let names: Vec<String> = named
@@ -1116,17 +1123,47 @@ fn in_use_line(kept: &[(String, u64)], verbose: bool) -> Option<String> {
         .map(|(name, size)| format!("{name} ({})", utils::format_size(*size)))
         .collect();
     let names = names.join(", ");
-    Some(match (named.len(), rest.len()) {
-        (0, 0) => return None,
-        (0, 1) => format!("Kept one small entry that a running program is using ({rest_size})"),
-        (0, more) => {
-            format!("Kept {more} small entries that running programs are using ({rest_size})")
+    let line = match (named.len(), rest.len()) {
+        (0, 1) => format!("Kept, in use: one small entry ({rest_size})"),
+        (0, more) => format!("Kept, in use: {more} small entries ({rest_size})"),
+        (_, 0) => format!("Kept, in use: {names}"),
+        (_, more) => format!("Kept, in use: {names} and {more} smaller ({rest_size})"),
+    };
+    Some((line, Vec::new()))
+}
+
+/// A row of a list of what takes space, the size first so that a long name does
+/// not push it out of line.
+fn size_row(size: u64, name: &str) -> String {
+    format!("      \u{2022} {:>10}  {name}", utils::format_size(size))
+}
+
+/// Write the rows of a list. It is detail, which `--quiet` leaves out as it does
+/// the other hints; `plain` is silent in `--json` mode and writes a name with
+/// whatever a terminal would act on spelled out.
+fn say_rows(rows: &[String]) {
+    if utils::is_quiet() {
+        return;
+    }
+    for row in rows {
+        utils::plain(row);
+    }
+}
+
+/// A row for each application that has caches among `sized`, the biggest first.
+fn app_rows(sized: &[(PathBuf, u64, bool)], apps: &HashMap<PathBuf, Rc<App>>) -> Vec<String> {
+    let mut by_app: BTreeMap<&str, u64> = BTreeMap::new();
+    for (path, size, _) in sized {
+        if let Some(app) = apps.get(path) {
+            *by_app.entry(app.name.as_str()).or_default() += size;
         }
-        (_, 0) => format!("Kept, as running programs are using them: {names}"),
-        (_, more) => format!(
-            "Kept, as running programs are using them: {names} and {more} smaller ({rest_size})"
-        ),
-    })
+    }
+    let mut by_app: Vec<(&str, u64)> = by_app.into_iter().filter(|(_, size)| *size > 0).collect();
+    by_app.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    by_app
+        .into_iter()
+        .map(|(name, size)| size_row(size, name))
+        .collect()
 }
 
 /// An application that keeps caches outside the cache directory.
@@ -1529,9 +1566,10 @@ pub fn user_cache(
         *by_name.entry(listed_as(path, &apps)).or_default() += size;
     }
     let used: Vec<(String, u64)> = by_name.into_iter().collect();
-    let in_use = in_use_line(&used, utils::is_verbose());
-    if let Some(line) = &in_use {
+    let in_use = in_use_report(&used, utils::is_verbose());
+    if let Some((line, rows)) = &in_use {
         utils::skip(line);
+        say_rows(rows);
     }
 
     let clean_size: u64 = sized.iter().map(|(_, size, _)| size).sum();
@@ -1544,18 +1582,13 @@ pub fn user_cache(
         return 0;
     }
 
-    let mut with_caches: Vec<&str> = sized
-        .iter()
-        .filter(|(_, size, _)| *size > 0)
-        .filter_map(|(path, _, _)| Some(apps.get(path)?.name.as_str()))
-        .collect();
-    with_caches.sort_unstable();
-    with_caches.dedup();
-    if !with_caches.is_empty() {
-        utils::info(&format!(
-            "App caches, which --keep leaves out: {}",
-            with_caches.join(", ")
-        ));
+    // A dry run names them in its preview.
+    if utils::is_verbose() && !dry_run {
+        let rows = app_rows(&sized, &apps);
+        if !rows.is_empty() {
+            utils::info("App caches:");
+            say_rows(&rows);
+        }
     }
 
     if dry_run {
@@ -1617,17 +1650,15 @@ fn preview_of(sized: &[(PathBuf, u64, bool)], named: usize) -> Preview<'_> {
     }
 }
 
-/// A line for each of the biggest entries and one for the rest, the size first so
-/// that a long name does not push it out of line. It is detail, which `--quiet`
-/// leaves out as it does the other hints; `plain` is silent in `--json` mode and
-/// writes a name with whatever a terminal would act on spelled out.
+/// A line for each of the biggest entries and one for the rest, or one for every
+/// entry with `--verbose`.
 fn say_preview(sized: &[(PathBuf, u64, bool)]) {
-    if utils::is_quiet() {
-        return;
-    }
-    for line in preview_lines(sized, PREVIEW_ENTRIES) {
-        utils::plain(&line);
-    }
+    let named = if utils::is_verbose() {
+        usize::MAX
+    } else {
+        PREVIEW_ENTRIES
+    };
+    say_rows(&preview_lines(sized, named));
 }
 
 /// What [`say_preview`] writes, a line at a time: `named` entries and, when there
@@ -1642,15 +1673,12 @@ fn preview_lines(sized: &[(PathBuf, u64, bool)], named: usize) -> Vec<String> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            format!("      \u{2022} {:>10}  {name}", utils::format_size(*size))
+            size_row(*size, &name)
         })
         .collect();
     if preview.more > 0 {
-        lines.push(format!(
-            "      \u{2022} {:>10}  and {} more",
-            utils::format_size(preview.more_size),
-            preview.more
-        ));
+        let more = format!("and {} more", preview.more);
+        lines.push(size_row(preview.more_size, &more));
     }
     lines
 }

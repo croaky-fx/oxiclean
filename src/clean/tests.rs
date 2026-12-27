@@ -2808,26 +2808,26 @@ fn test_entries_in_use_are_named_when_big_and_counted_when_small() {
     };
     let mixed = kept(&[("fish", MB), ("browser", 900 * MB), ("shaders", 2 * MB)]);
     assert_eq!(
-        in_use_line(&mixed, false).unwrap(),
+        in_use_report(&mixed, false).unwrap().0,
         format!(
-            "Kept, as running programs are using them: browser ({}) and 2 smaller ({})",
+            "Kept, in use: browser ({}) and 2 smaller ({})",
             utils::format_size(900 * MB),
             utils::format_size(3 * MB)
         )
     );
-    let all = in_use_line(&mixed, true).unwrap();
-    for name in ["browser", "shaders", "fish"] {
-        assert!(all.contains(name), "{all}");
+    assert!(in_use_report(&mixed, false).unwrap().1.is_empty());
+    let (heading, rows) = in_use_report(&mixed, true).unwrap();
+    assert_eq!(heading, "Kept, in use:");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (row, name) in rows.iter().zip(["browser", "shaders", "fish"]) {
+        assert!(row.ends_with(name), "{rows:?}");
     }
     assert_eq!(
-        in_use_line(&kept(&[("fish", MB)]), false).unwrap(),
-        format!(
-            "Kept one small entry that a running program is using ({})",
-            utils::format_size(MB)
-        )
+        in_use_report(&kept(&[("fish", MB)]), false).unwrap().0,
+        format!("Kept, in use: one small entry ({})", utils::format_size(MB))
     );
-    assert_eq!(in_use_line(&kept(&[("empty", 0)]), true), None);
-    assert_eq!(in_use_line(&[], false), None);
+    assert_eq!(in_use_report(&kept(&[("empty", 0)]), true), None);
+    assert_eq!(in_use_report(&[], false), None);
 }
 
 // ── The caches that applications keep outside ~/.cache ──

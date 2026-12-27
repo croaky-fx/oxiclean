@@ -688,28 +688,29 @@ fn test_cache_run_keeps_what_running_programs_use() {
 
     let dry = home.run_ok(&["--cache", "--dry-run", "--verbose"]);
     let said = String::from_utf8_lossy(&dry.stdout);
-    let line = said
+    // The heading, and a row for each entry under it.
+    let rows: Vec<&str> = said
         .lines()
-        .find(|line| line.contains("running programs are using them"))
-        .unwrap_or_else(|| panic!("{said}"));
+        .skip_while(|line| !line.contains("Kept, in use:"))
+        .skip(1)
+        .take_while(|line| line.contains('\u{2022}'))
+        .collect();
+    let rows = rows.join("\n");
     for name in [
         "held-fixture",
         "settings-fixture",
         "dotted-fixture",
         "oxi-named",
     ] {
-        assert!(line.contains(name), "{said}");
+        assert!(rows.contains(name), "{said}");
     }
-    assert!(!line.contains("idle-fixture"), "{said}");
+    assert!(!rows.contains("idle-fixture"), "{said}");
 
     let out = home.run_ok(&["--cache", "--yes"]);
     home.assert_kept(&kept, &out);
     home.assert_removed(&[".cache/idle-fixture/blob"], &out);
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        said.contains("Kept 4 small entries that running programs are using"),
-        "{said}"
-    );
+    assert!(said.contains("Kept, in use: 4 small entries"), "{said}");
 }
 
 // ── What --cache clears outside ~/.cache ──
@@ -762,11 +763,8 @@ fn test_cache_run_clears_the_caches_apps_keep_elsewhere() {
 
     let dry = home.run_ok(&[&args[..], &["--dry-run"]].concat());
     let said = String::from_utf8_lossy(&dry.stdout);
-    assert!(
-        said.contains("App caches, which --keep leaves out: editor-fixture, org.fixture.App"),
-        "{said}"
-    );
     assert!(said.contains("editor-fixture (app cache)"), "{said}");
+    assert!(!said.contains("App caches"), "{said}");
     home.assert_kept(&cleared, &dry);
 
     let out = home.run_ok(&[&args[..], &["--yes"]].concat());
