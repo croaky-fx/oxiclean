@@ -652,6 +652,9 @@ const PROTECTED_MODEL_DIRS: &[&str] = &[
     "llama.cpp",
     "modelscope",
     "kagglehub",
+    // Speech Note keeps the models it downloads in `net.mkiol/dsnote`, in
+    // `~/.cache` or in the cache of its flatpak.
+    "net.mkiol",
 ];
 
 /// Application data kept in the cache dir that is not a cache. Deleting a cache

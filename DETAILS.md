@@ -15,7 +15,7 @@ unit test that fails loudly if a refactor breaks it.
 
 | Kept | Why |
 |---|---|
-| `huggingface`, `torch`, `whisper`, `clip`, `gpt4all`, `llama.cpp`, `modelscope`, `kagglehub` in `~/.cache` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
+| `huggingface`, `torch`, `whisper`, `clip`, `gpt4all`, `llama.cpp`, `modelscope`, `kagglehub`, `net.mkiol` (Speech Note) in `~/.cache` | Model weights. Multi-GB deliberate downloads — nobody clears a 40 GB model as routine cleanup. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | `~/.cache/JetBrains`, `~/.cache/Google`, `~/.cache/vim` | Application data that sits in the cache directory but is not a cache. JetBrains IDEs keep their Local History there, the edit record that rolls a file back without a commit. Android Studio is built on the same platform and keeps its system directory under `Google`. Arch's Vim package points Vim's swap, undo and backup directories at `~/.cache/vim`, and the swap file is how unsaved edits come back after a crash. Kept silently, since neither `--cache` nor `--dev` removes them. |
 | `lm-studio`, `spotify`, `zsh`, `cliphist`, `greenclip.history`, `sessions`, `obexd` in `~/.cache` | Chats, offline songs, shell and clipboard history, saved Xfce sessions, files received over Bluetooth. |
 | `rclone`, `onedriver`, `rbw`, `keepassxc` in `~/.cache` | Uploads that may still be waiting, a Bitwarden vault's local copy and token, KeePassXC's recent files. |

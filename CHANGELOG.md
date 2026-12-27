@@ -39,8 +39,8 @@
 - `--cache` leaves what a running program is using, such as an open browser's
   cache. The big ones are named and the rest counted, and `--verbose` names them
   all.
-- `--cache` keeps the models of GPT4All, llama.cpp, CLIP, ModelScope and
-  KaggleHub.
+- `--cache` keeps the models of GPT4All, llama.cpp, CLIP, ModelScope,
+  KaggleHub and Speech Note.
 - `--dev` measures every conda package cache that `conda clean` empties, not only
   the first. Where the first was empty, as with a system-wide conda, nothing was
   listed and `conda clean` was never run.
