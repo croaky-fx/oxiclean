@@ -260,3 +260,24 @@ fn test_what_was_kept_is_said_only_when_the_list_made_the_difference() {
     assert!(kept_lines(&added, &[]).is_empty());
     assert!(kept_lines(&[], &spared).is_empty());
 }
+
+#[test]
+fn test_a_path_through_the_link_that_home_was_names_what_it_led_to() {
+    let read = |path: &str, written: Option<&str>| {
+        through_written_home(
+            PathBuf::from(path),
+            written.map(Path::new),
+            Some(Path::new("/var/roothome")),
+        )
+    };
+    assert_eq!(
+        read("/root/.cache/app", Some("/root")),
+        Path::new("/var/roothome/.cache/app")
+    );
+    assert_eq!(read("/root", Some("/root")), Path::new("/var/roothome"));
+    assert_eq!(
+        read("/rootless/.cache", Some("/root")),
+        Path::new("/rootless/.cache")
+    );
+    assert_eq!(read("/root/.cache", None), Path::new("/root/.cache"));
+}

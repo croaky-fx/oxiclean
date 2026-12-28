@@ -140,13 +140,15 @@ impl List {
 
 impl Entry {
     /// The entry with its `~` written out, or `None` when there is no home to
-    /// write it with.
+    /// write it with. A path through the link that `HOME` was is read as one
+    /// through the directory it led to.
     fn path(&self, home: Option<&Path>) -> Option<PathBuf> {
         let given = self.given.as_str();
         if given == "~" || given.starts_with("~/") {
             Some(home?.join(given[1..].trim_start_matches('/')))
         } else {
-            Some(PathBuf::from(given))
+            let path = PathBuf::from(given);
+            Some(through_written_home(path, utils::written_home(), home))
         }
     }
 
@@ -178,6 +180,18 @@ impl Entry {
             (Some(name), Some(_)) => Held::Within(name.to_string()),
             (None, _) => Held::Outside,
         }
+    }
+}
+
+/// `path` with `written`, the name `HOME` had before it was followed, read as
+/// `home`.
+fn through_written_home(path: PathBuf, written: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    match (written, home) {
+        (Some(written), Some(home)) => match path.strip_prefix(written) {
+            Ok(rest) => home.join(rest),
+            Err(_) => path,
+        },
+        _ => path,
     }
 }
 

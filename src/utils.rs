@@ -212,9 +212,21 @@ fn where_it_leads(path: &Path) -> PathBuf {
 /// For root, make `HOME` the directory it leads to now, for the same reason
 /// and at the same point as [`harden_path_for_root`].
 pub fn pin_home_for_root() {
-    if let Some(real) = pinned_home(is_root(), home_dir(), where_it_leads) {
+    let written = home_dir();
+    if let Some(real) = pinned_home(is_root(), written.clone(), where_it_leads) {
+        if let Some(written) = written {
+            let _ = WRITTEN_HOME.set(PathBuf::from(written));
+        }
         env::set_var("HOME", real);
     }
+}
+
+static WRITTEN_HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// The name `HOME` had before [`pin_home_for_root`] followed it, when it did. A
+/// path the person writes may still go by that name.
+pub(crate) fn written_home() -> Option<&'static Path> {
+    WRITTEN_HOME.get().map(PathBuf::as_path)
 }
 
 /// What [`pin_home_for_root`] sets `HOME` to, or `None` when it stays.
