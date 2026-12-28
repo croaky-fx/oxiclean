@@ -229,7 +229,7 @@ oxiclean --all --yes --deep
 
 `--cache` passes over what a running program is using, so close your browser first
 to clean its cache too. It also clears caches that apps keep in `~/.config` and
-`~/.var/app`, and names those apps; `--keep discord` leaves one out.
+`~/.var/app`. `--verbose` names those apps, and `--keep discord` leaves one out.
 
 A dry run of the user cache (`--cache`) also names the ten biggest entries that
 would go, largest first, and says what the rest come to.
@@ -497,18 +497,18 @@ Also supports `elvish` and `powershell`.
 
 | Family | Package Manager | Cache | Orphans |
 |--------|----------------|:-----:|:-------:|
-| Arch, Manjaro, EndeavourOS, Garuda, CachyOS, Artix... | `pacman` | ✅ | ✅ |
-| Debian, Ubuntu, Mint, Pop!_OS, Kali, MX... | `apt` | ✅ | ✅ |
-| Fedora, RHEL, CentOS, Rocky, Alma, Nobara... | `dnf` / `yum` | ✅ | ✅ |
-| openSUSE Leap, Tumbleweed, MicroOS... | `zypper` | ✅ | ✅ |
-| NixOS | `nix` | ✅ | ✅ |
-| Void Linux | `xbps` | ✅ | ✅ |
-| Alpine, postmarketOS | `apk` | ✅ | ⚠️ |
-| Gentoo, Funtoo, Calculate | `portage` | ✅ | ✅ |
-| Solus | `eopkg` | ✅ | ✅ |
-| Clear Linux | `swupd` | ✅ | ℹ️ |
-| Fedora Atomic (Silverblue, Kinoite, Bazzite) | `rpm-ostree` | ✅ | ℹ️ |
-| Immutable / read-only (SteamOS, MicroOS…) | atomic image | ➖ | ➖ |
+| Arch, Manjaro, EndeavourOS, Garuda, CachyOS, Artix... | `pacman` | yes | yes |
+| Debian, Ubuntu, Mint, Pop!_OS, Kali, MX... | `apt` | yes | yes |
+| Fedora, RHEL, CentOS, Rocky, Alma, Nobara... | `dnf` / `yum` | yes | yes |
+| openSUSE Leap, Tumbleweed, MicroOS... | `zypper` | yes | yes |
+| NixOS | `nix` | yes | yes |
+| Void Linux | `xbps` | yes | yes |
+| Alpine, postmarketOS | `apk` | yes | automatic |
+| Gentoo, Funtoo, Calculate | `portage` | yes | yes |
+| Solus | `eopkg` | yes | yes |
+| Clear Linux | `swupd` | yes | automatic |
+| Fedora Atomic (Silverblue, Kinoite, Bazzite) | `rpm-ostree` | yes | none |
+| Immutable / read-only (SteamOS, MicroOS…) | atomic image | skipped | skipped |
 
 Atomic systems are handled specially: Fedora Atomic uses `rpm-ostree cleanup -bm`
 (safe base + metadata only). Other immutable systems with a read-only `/usr`
@@ -550,7 +550,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 651 unit tests, the 161 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 653 unit tests, the 161 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 
