@@ -27,6 +27,8 @@
   and with `--json`, nothing is removed.
 - `--flatpak` leaves flatpak's temporary files while an install or an update is
   running, which failed when they were removed under it.
+- `--packages` and `--aur` leave pacman's partial downloads while pacman's
+  database is locked. They could be removed from under a running `pacman -Syu`.
 - `--cache` no longer deletes sign-ins, histories and unsent files that sit in
   the cache: LM Studio's chats, Spotify's offline songs, zsh and clipboard
   history, rclone's and onedriver's pending uploads, rbw, KeePassXC, saved Xfce

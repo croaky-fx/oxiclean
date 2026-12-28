@@ -89,6 +89,10 @@ fn say(verdicts: Vec<Verdict>) {
 /// through `sudo rm -rf` (which handles both files and non-empty dirs).
 /// See https://forum.endeavouros.com/t/error-cleaning-package-cache/73965
 fn cleanup_pacman_partial_downloads() {
+    // A download that is under way looks like one left behind.
+    if !pacman_is_idle(Path::new("/var/lib/pacman/db.lck")) {
+        return;
+    }
     let leftovers = find_partial_downloads(Path::new("/var/cache/pacman/pkg"));
     if leftovers.is_empty() {
         return;
@@ -104,6 +108,12 @@ fn cleanup_pacman_partial_downloads() {
     if !utils::sudo_quiet("rm", &args) {
         utils::warning("Could not remove pacman's partial downloads first");
     }
+}
+
+/// Whether nothing holds pacman's database: its lock file is known not to be
+/// there.
+fn pacman_is_idle(lock: &Path) -> bool {
+    std::fs::symlink_metadata(lock).is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// True if `name` is a pacman partial-download leftover that is always safe to

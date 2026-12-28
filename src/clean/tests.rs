@@ -314,6 +314,17 @@ fn test_should_deep_yes_without_deep_returns_false() {
 // ── partial-download sweep: catch alpm leftovers, never real packages ──
 
 #[test]
+fn test_partial_downloads_stay_while_pacman_holds_its_database() {
+    let tmp = TestDir::new("pacman_lock");
+    let lock = tmp.join("db.lck");
+    assert!(pacman_is_idle(&lock));
+    std::fs::write(&lock, b"").unwrap();
+    assert!(!pacman_is_idle(&lock));
+    // Not knowing is not the same as not there.
+    assert!(!pacman_is_idle(&lock.join("below-a-file")));
+}
+
+#[test]
 fn test_is_partial_download_matches_leftovers() {
     // pacman 6.1+ leaves directories; older pacman left files. Both share
     // the `download-<random>` shape and must be matched.
