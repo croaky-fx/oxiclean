@@ -1,8 +1,27 @@
 # Changelog
 
-## [Unreleased]
+## [1.12.0] - 2027-01-01
+
+### Highlights
+- New: `--cache` also clears the caches apps keep in `~/.config`, such as
+  Discord's and VS Code's, and in flatpak. Sign-ins and settings are left.
+- `--cache` leaves what a running program is using, and entries that are
+  links or hold a socket.
+- `--cache` no longer deletes chats, histories, offline songs, pending uploads,
+  vaults or browser sign-ins kept in `~/.cache`, and keeps more AI models.
+- Without `--yes`, `--orphans` no longer removes packages before you have
+  seen them.
+- `--dev` finds conda's caches without starting conda, and leaves uv and conda
+  caches that environments link into.
+- `--trash` and `--aur` empty nothing through a link, and `--update --dry-run`
+  installs nothing.
+- A folder that holds keys, logins or settings is refused as a cache.
+- `--dev` has a tool empty only the cache oxiclean checked, so a project's
+  files cannot send it to another folder.
 
 ### Added
+- In a container that has your home from outside it, such as distrobox or
+  toolbox, `--cache` and `--dev` say that programs outside it may not be seen.
 - `--cache` also clears the caches apps keep outside `~/.cache`: the cache
   folders of Chromium and Electron apps in `~/.config`, such as Discord's and
   VS Code's, and flatpak apps' own caches in `~/.var/app`. Sign-ins, settings and
@@ -21,6 +40,21 @@
   `condarc` could have moved them, and it still does the cleaning.
 
 ### Fixed
+- `--dev` asks uv, pip, go, Composer, NuGet and ccache about their cache from `/`
+  and then has them empty only the folders it checked. A `pyproject.toml`,
+  `composer.json` or `NuGet.config` where you stood could name any folder, and
+  the tool emptied it.
+- A cache moved in a tool's own settings, as with `go env -w GOMODCACHE`, is
+  measured and checked before it is emptied. The default folder was measured
+  and the moved one was emptied.
+- `--dev` does not run a tool while something is mounted in its cache, or when a
+  folder it empties there is a link. The tool deleted through both.
+- `--packages` on Gentoo no longer follows a link at Portage's build directory
+  that root did not make. With no `portage` folder in `/var/tmp`, any user could
+  put a link there and have root empty what it led to.
+- On Arch, `--orphans` also removed the dependencies that only the orphans
+  needed, without naming them. They are now listed before the question and in a
+  dry run, and only what was listed is removed.
 - Without `--yes`, `--orphans` no longer removes packages on Debian, Fedora,
   Void, Gentoo and Solus before anyone has seen them. The package manager lists
   them and asks. Where there is no terminal to answer from, as in a cron job,

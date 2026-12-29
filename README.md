@@ -19,7 +19,7 @@ OxiClean figures out what distro you're on and does the right thing. That's basi
 ```
 $ oxiclean -A -y
 
-    ⚡ Oxi Clean  v1.11.0
+    ⚡ Oxi Clean  v1.12.0
     Fast Cross-Distribution Linux System Cleaner
     ──────────────────────────────────────────────
 
@@ -532,7 +532,7 @@ image swaps, not the package manager — while user-level cleanup still runs.
 
 **Privileged commands are resolved to absolute system paths**, never through `$PATH` — a binary you didn't install can't be run as root through this tool. See [DETAILS.md](DETAILS.md#security).
 
-**It checks where it deletes.** Anything mounted inside a directory it empties (a bind mount, a network share, a container volume) is kept, and it says so. A cache directory taken from an environment variable (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `GOPATH`…) must be a plain directory that is yours and nobody else's: your home directory, system directories and the places your settings and data live are refused, and so is anything inside the folders that hold keys and credentials (`~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.local/share/keyrings`, `~/.local/share/kwalletd`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.azure`), or inside `~/.config`. Nothing is cleaned in their place.
+**It checks where it deletes.** Anything mounted inside a directory it empties (a bind mount, a network share, a container volume) is kept, and it says so. A cache directory taken from an environment variable (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `GOPATH`…) must be a plain directory that is yours and nobody else's: your home directory, system directories and the places your settings and data live are refused, and so is anything inside the folders that hold keys and credentials (`~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.local/share/keyrings`, `~/.local/share/kwalletd`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.azure`), or inside `~/.config`. Nothing is cleaned in their place. A cache that a tool empties itself is held to the same rules when its settings move it, and the tool is told to empty the folder that was checked, whatever a file in the folder you stand in says.
 
 **HDD warning.** On a spinning root disk you'll get a heads-up that cleanup may take a while. Reading directory sizes across millions of small files (looking at you, `~/.cargo/registry`) is genuinely slow. Not a bug, just physics.
 
@@ -551,7 +551,7 @@ Avoid `--deep` in automated runs. Add `--dev` if you want dev caches included. U
 - [Everything it deliberately spares, and why](DETAILS.md#what-it-spares-and-why) — model weights, pnpm's store, aura's restore points, immutable systems
 - [Security design](DETAILS.md#security) — trusted binary resolution (CWE-426), child environment hardening, signed updates, what root won't do, what is never followed or emptied, the portage build-tmp guards
 - [How it works under the hood](DETAILS.md#how-it-works-under-the-hood) — detection, how freed space is measured, why captured output
-- [Testing](DETAILS.md#testing) — the 653 unit tests, the 161 that run the real binary (some on a made-up machine), and which ones matter
+- [Testing](DETAILS.md#testing) — the 661 unit tests, the 174 that run the real binary (some on a made-up machine), and which ones matter
 - [Contributing](DETAILS.md#contributing) — adding a distro, and what I'd love help with
 - [Reporting a vulnerability](SECURITY.md) — privately, and what counts
 

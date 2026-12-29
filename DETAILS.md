@@ -302,6 +302,15 @@ no gain.
   (`go clean -modcache` and `ccache -C` do their own deleting). A home directory inside a system tree, as service accounts have,
   exempts what lies under it. `DISTDIR` and portage's build tmp are held to the
   first part and may not belong to another user: they are root's and portage's.
+- **Caches a tool empties itself.** uv, pip, go, Composer, NuGet and ccache are
+  asked where their cache is from `/`, so a `pyproject.toml`, `composer.json` or
+  `NuGet.config` in the folder you stand in has no say. A folder that their own
+  settings name passes the same gate as one from a variable, and the tool is then
+  given the checked folder in its variable. That covers the `files`, `repo` and
+  `vcs` folders Composer keeps beside its cache, and NuGet's HTTP, plugins and
+  scratch folders are checked as well. A tool is not run while something is
+  mounted in one of them, or when a folder it empties there is a link. pnpm is
+  run from your home, because it picks its store by the disk it is on.
 - **Read-only trees.** Removing a directory means unlinking its entries, which needs
   write permission on it. When a directory refuses, `remove_entry` gives its owner
   rwx on the real directories of *that tree* and tries once more; the entry is about
@@ -473,6 +482,8 @@ The most destructive path in the codebase — it clears the contents of
 3. Not in a dry run: no emerge is running.
 4. Nothing is mounted inside it (see
    [What a cleanup will not follow or empty](#what-a-cleanup-will-not-follow-or-empty)).
+5. Every link on the way to it is one root made. `/var/tmp` is open to everyone,
+   so another user could otherwise put a link there and choose what root empties.
 
 The emerge question is asked of **root**, through the helper the sweep deletes with. A
 `pgrep` run as the user cannot see another user's processes when `/proc` is mounted
@@ -559,7 +570,8 @@ after a removal and `--orphans` lists them. The table is read by its shape, the 
 under the rule, and never by the words in its header.
 
 Nothing is removed as an orphan without `--yes` or an answer. On Arch and openSUSE
-oxiclean lists the packages and asks. On Debian, Fedora, Void, Gentoo and Solus the
+oxiclean lists the packages and asks. On Arch the list includes the dependencies
+`pacman -Rs` would take with them, and exactly that list is removed. On Debian, Fedora, Void, Gentoo and Solus the
 package manager is run without its yes option, so it lists them and asks itself,
 and with no terminal to answer from it is not run at all. A kernel, a driver or a
 desktop component can be on that list.
@@ -682,7 +694,7 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 ```
 
-653 unit tests, 67 tests of the command line (`tests/cli_test.rs`) and 94 that run
+661 unit tests, 67 tests of the command line (`tests/cli_test.rs`) and 107 that run
 the real binary (`tests/hardening_test.rs`), plus two that only a release runs.
 The interesting ones are not the "does this format correctly" checks — they are the
 regression guards:
@@ -744,6 +756,11 @@ regression guards:
   `--json` alone, and not where there is no terminal to ask at
 - `--orphans` on openSUSE removes only what zypper calls unneeded, names those
   packages before it asks, and lists a package with "Name" in its name like any other
+- `--orphans` on Arch removes only the packages it listed, and nothing if pacman
+  cannot say what the orphans take along
+- A tool that empties its own cache is given the folder that was checked, not
+  one a project's files name, and is not run over a mount or a link in it
+- A link on the way to Portage's build directory is followed only when root made it
 - What belongs to another user and cannot be removed stays, without an error: in
   `--cache` it is left out of the sizes, and inside a tree of the user's own the rest
   of the tree is removed

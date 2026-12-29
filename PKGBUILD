@@ -2,7 +2,7 @@
 # Contributor: Luis Martinez <luis dot martinez at disroot dot org>
 
 pkgname=oxiclean
-pkgver=1.11.0
+pkgver=1.12.0
 pkgrel=1
 pkgdesc="Fast Cross-Distribution Linux System Cleaner"
 arch=('x86_64')
