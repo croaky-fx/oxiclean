@@ -261,9 +261,10 @@ oxiclean --all --yes --json | jq .total_freed_bytes
 
 The document also says how the run went: `status` is `"ok"` or `"error"`, and
 `errors` lists what failed, by operation. Nobody can answer a question in JSON
-mode, so a question `--json` would have asked is not answered "yes": removing
-orphaned packages and cleaning a cache moved with
-`XDG_CACHE_HOME` need `--yes` as well.
+mode. Removing orphaned packages and cleaning a cache moved with
+`XDG_CACHE_HOME` need `--yes` as well, the other removals that are asked about
+one by one happen only with `--deep`, and `--dev --deep` goes ahead without its
+confirmation.
 
 ### Exit status
 
