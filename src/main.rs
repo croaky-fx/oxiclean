@@ -521,6 +521,13 @@ fn main() {
         }
     }
 
+    if (ops.cache || ops.dev) && programs_may_be_hidden() {
+        utils::warning(
+            "Running in a container: close programs outside it first, their open files \
+             may not be visible from here",
+        );
+    }
+
     if !cli.json {
         if cli.dry_run {
             outln!();
@@ -829,6 +836,25 @@ impl Run {
 }
 
 /// What is said of the `$PATH` entries that root did not take.
+/// Whether the home or the cache directory is shared with programs that this
+/// run cannot look into.
+fn programs_may_be_hidden() -> bool {
+    let Ok(mounts) = mounts::Mounts::read() else {
+        return false;
+    };
+    let home = utils::home_dir().map(std::path::PathBuf::from);
+    let moved = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from);
+    let cache = moved
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.as_ref().map(|home| home.join(".cache")));
+    let dirs: Vec<_> = [home, cache]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| std::fs::canonicalize(dir).ok())
+        .collect();
+    running::hidden_by_container(std::path::Path::new("/"), &mounts, &dirs)
+}
+
 fn left_out_of_path_says(entries: &[std::path::PathBuf]) -> String {
     let named: Vec<String> = entries.iter().map(|e| e.display().to_string()).collect();
     format!(

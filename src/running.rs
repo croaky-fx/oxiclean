@@ -11,6 +11,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::mounts::Mounts;
+
 /// One running process.
 pub(crate) struct Process(PathBuf);
 
@@ -115,6 +117,34 @@ impl InUse {
 /// The application that a `.flatpak-info` file says a sandbox is running.
 fn flatpak_app(info: &str) -> Option<&str> {
     info.lines().find_map(|line| line.strip_prefix("name="))
+}
+
+/// Whether this is a container, as the files under `root` say, that has one of
+/// `dirs` from outside it. A program out there may be using what is in such a
+/// directory, and from in here its open files are not to be seen.
+///
+/// A container with a home of its own shares nothing, so the directory has to be
+/// mounted: it, or a directory above it other than `/`.
+pub(crate) fn hidden_by_container(root: &Path, mounts: &Mounts, dirs: &[PathBuf]) -> bool {
+    contained(root)
+        && dirs.iter().any(|dir| {
+            dir.ancestors()
+                .any(|above| above.parent().is_some() && mounts.is_mount_point(above))
+        })
+}
+
+/// Docker, podman (distrobox and toolbox with it) and systemd-nspawn leave a
+/// file that says so. Anything else that keeps others out of sight has its own
+/// user ids, where the first namespace maps every id to itself.
+fn contained(root: &Path) -> bool {
+    let marks = [
+        ".dockerenv",
+        "run/.containerenv",
+        "run/host/container-manager",
+    ];
+    marks.iter().any(|mark| root.join(mark).exists())
+        || fs::read_to_string(root.join("proc/self/uid_map"))
+            .is_ok_and(|map| !map.split_whitespace().eq(["0", "0", "4294967295"]))
 }
 
 /// The files that a `maps` table lists: the path is what a line ends with, from

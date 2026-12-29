@@ -170,3 +170,34 @@ fn test_a_sandbox_names_its_application() {
     assert!(used.runs_flatpak("org.vinegarhq.Sober"));
     assert!(!used.runs_flatpak("org.vinegarhq"));
 }
+
+#[test]
+fn test_a_container_with_a_folder_from_outside_is_said() {
+    let dir = TestDir::new("container");
+    let home = PathBuf::from("/home/someone");
+    let dirs = [home.clone(), home.join(".cache")];
+    let shared = Mounts::of(&[Path::new("/"), &home]);
+    let own = Mounts::of(&[Path::new("/"), Path::new("/proc")]);
+    let hidden = |mounts: &Mounts| hidden_by_container(&dir, mounts, &dirs);
+    let map = dir.join("proc/self/uid_map");
+    fs::create_dir_all(map.parent().unwrap()).unwrap();
+
+    // The first namespace: nothing is hidden, whatever is mounted.
+    fs::write(&map, "         0          0 4294967295\n").unwrap();
+    assert!(!hidden(&shared));
+
+    // A user namespace, as a rootless container has.
+    fs::write(&map, "         0       1000          1\n").unwrap();
+    assert!(hidden(&shared));
+    assert!(!hidden(&own), "a home of its own is not shared");
+    let above = Mounts::of(&[Path::new("/home")]);
+    assert!(hidden(&above), "a mount above the home");
+    let cache = Mounts::of(&[&home.join(".cache")]);
+    assert!(hidden(&cache), "only the cache is from outside");
+
+    // Docker's own mark, with the ids of the first namespace.
+    fs::write(&map, "0 0 4294967295\n").unwrap();
+    fs::write(dir.join(".dockerenv"), "").unwrap();
+    assert!(hidden(&shared));
+    assert!(!hidden(&own));
+}
