@@ -189,6 +189,42 @@ fn portage_dir_is_safe(dir: &Path) -> bool {
     dir.file_name().map(|n| n == "portage").unwrap_or(false) && dir.components().count() >= 3
 }
 
+/// `dir` with its links resolved, provided `owner` made every one of them; else
+/// the first link that somebody else made. `/var/tmp` is open to every user:
+/// where there is no `portage` in it, anyone can put a link there, and root
+/// would empty whatever it names.
+fn through_links_of(dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        let parts = path.components().rev();
+        parts.map(|c| c.as_os_str().to_os_string()).collect()
+    };
+    let mut todo = parts(dir);
+    let mut done = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            // What is above is resolved already, so this is its real parent.
+            done.pop();
+            continue;
+        }
+        let next = done.join(&part);
+        match std::fs::symlink_metadata(&next) {
+            Ok(md) if md.is_symlink() => {
+                // 40 is where the kernel gives up on a chain of links.
+                links += 1;
+                if md.uid() != owner || links > 40 {
+                    return Err(next);
+                }
+                let target = std::fs::read_link(&next).map_err(|_| next.clone())?;
+                todo.extend(parts(&target));
+            }
+            _ => done = next,
+        }
+    }
+    Ok(done)
+}
+
 /// What is known about `emerge` builds in progress.
 #[derive(Debug, PartialEq, Eq)]
 enum Builds {
@@ -356,9 +392,20 @@ fn clear_build_leftovers(
     if !portage_dir_is_safe(build_dir) {
         return 0;
     }
+    let real = match through_links_of(build_dir, 0) {
+        Ok(real) => real,
+        Err(link) => {
+            utils::error(&format!(
+                "Not cleaning {} — {} is a link that root did not make",
+                build_dir.display(),
+                link.display()
+            ));
+            return 0;
+        }
+    };
     // `make.conf` says where this is, and it is emptied as root: `/etc`, or a
     // link into it, is not a build tree.
-    let vetted = match roots::vet(ctx, build_dir, roots::Source::System) {
+    let vetted = match roots::vet(ctx, &real, roots::Source::System) {
         Ok(vetted) => vetted,
         Err(roots::Reject::Missing) => return 0,
         Err(roots::Reject::Unsafe(why)) => {
@@ -366,6 +413,14 @@ fn clear_build_leftovers(
             return 0;
         }
     };
+    // A link put there since it was resolved would lead somewhere else.
+    if vetted.path != real {
+        utils::error(&format!(
+            "Not cleaning {} — it changed while it was looked at",
+            build_dir.display()
+        ));
+        return 0;
+    }
     let build_dir = vetted.path.as_path();
     // Before anyone is asked anything: an empty tree needs no answer, and a
     // machine that cannot give one should not complain about a tree with

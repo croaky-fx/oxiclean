@@ -1437,6 +1437,57 @@ fn test_the_sweep_only_aims_at_a_portage_directory() {
     assert_eq!(freed, 0);
 }
 
+#[test]
+fn test_the_sweep_does_not_follow_a_link_that_root_did_not_make() {
+    let (base, build) = leftovers("planted");
+    let target = base.join("target");
+    std::fs::rename(&build, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &build).unwrap();
+    // As root the link would be root's own, so it is given away. Anyone else
+    // cannot, and does not need to.
+    let _ = std::os::unix::fs::lchown(&build, Some(65534), None);
+
+    for dry_run in [true, false] {
+        let freed = clear_build_leftovers(
+            &bare_machine(),
+            &in_plain_sight(),
+            &build,
+            dry_run,
+            &|| panic!("asked about a link that was put there"),
+            &|_| panic!("emptied what the link names"),
+        );
+        assert_eq!(freed, 0);
+    }
+    assert!(target.join("sys-devel/gcc-13/work/a.o").exists());
+}
+
+#[test]
+fn test_links_are_followed_only_when_their_maker_is_the_one_expected() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let base = TestDir::new("links_of");
+    let real = base.join("disk/build/portage");
+    make_dirs(&real);
+    let real = std::fs::canonicalize(&real).unwrap();
+    make_dirs(base.join("var"));
+    // Two links, one relative and climbing, as an administrator may write them.
+    symlink("../disk", base.join("var/tmp")).unwrap();
+    symlink(base.join("var/tmp/build"), base.join("var/build")).unwrap();
+    let maker = std::fs::symlink_metadata(base.join("var/build"))
+        .unwrap()
+        .uid();
+    let through = base.join("var/build/portage");
+
+    assert_eq!(through_links_of(&through, maker), Ok(real));
+    let first = base.join("var/build");
+    assert_eq!(through_links_of(&through, maker + 1), Err(first));
+    // Nothing there yet is not a refusal: it is for the caller to find out.
+    let absent = base.join("var/tmp/other/portage");
+    assert!(through_links_of(&absent, maker).is_ok());
+    // A link to itself ends.
+    symlink(base.join("loop"), base.join("loop")).unwrap();
+    assert!(through_links_of(&base.join("loop/portage"), maker).is_err());
+}
+
 // ── Cache base: XDG_CACHE_HOME is checked before anything is emptied ──
 
 /// The user running the tests as `roots` sees them, on a machine with no
