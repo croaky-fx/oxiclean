@@ -467,8 +467,9 @@ fn run_user_in(paths: &OsStr, cmd: &str, args: &[&str]) -> bool {
     command.status().map(|s| s.success()).unwrap_or(false)
 }
 
-/// [`run_user`] without letting the tool's own chatter into our report: the
-/// user-tier counterpart of [`run_quiet`], on the same terms. Nothing is
+/// [`run_user`] from the directory `at`, with the variables in `set`, and
+/// without letting the tool's own chatter into our report: the user-tier
+/// counterpart of [`run_quiet`], on the same terms. Nothing is
 /// printed on success, a failure replays what the tool said, `--verbose` opts
 /// back into the raw output, and the tool gets a null stdin.
 ///
@@ -478,19 +479,31 @@ fn run_user_in(paths: &OsStr, cmd: &str, args: &[&str]) -> bool {
 /// documentation links and a telemetry notice. None of it is ours, and it all
 /// lands in the middle of our report.
 #[must_use = "a command that failed has to be reported, not assumed to have worked"]
-pub fn run_user_quiet(cmd: &str, args: &[&str]) -> bool {
-    if is_verbose() {
-        return run_user(cmd, args);
-    }
-    run_user_quiet_in(&env::var_os("PATH").unwrap_or_default(), cmd, args)
+pub fn run_user_quiet(at: &Path, set: &[(&str, PathBuf)], cmd: &str, args: &[&str]) -> bool {
+    let paths = env::var_os("PATH").unwrap_or_default();
+    run_user_quiet_in(&paths, at, set, is_verbose(), cmd, args)
 }
 
 /// [`run_user_quiet`] over an explicit search path (see [`run_user_in`]).
-fn run_user_quiet_in(paths: &OsStr, cmd: &str, args: &[&str]) -> bool {
+fn run_user_quiet_in(
+    paths: &OsStr,
+    at: &Path,
+    set: &[(&str, PathBuf)],
+    verbose: bool,
+    cmd: &str,
+    args: &[&str],
+) -> bool {
     let Some(program) = which_path_in(cmd, paths) else {
         return false;
     };
-    match user_command(&program, args).output() {
+    let mut command = user_command(&program, args);
+    command.current_dir(at);
+    command.envs(set.iter().map(|(name, value)| (name, value)));
+    if verbose {
+        keep_json_stdout_clean(&mut command);
+        return command.status().map(|s| s.success()).unwrap_or(false);
+    }
+    match command.output() {
         Ok(out) => {
             if !out.status.success() {
                 replay_failure(&out);
@@ -1008,7 +1021,8 @@ pub fn sudo(cmd: &str, args: &[&str]) -> bool {
     elevate(current_privilege(), cmd, args)
 }
 
-/// Capture stdout of a user-level tool (returns output regardless of exit code).
+/// What a user-level tool prints when run from the directory `at`, or `None`
+/// when it cannot be started or does not exit 0.
 ///
 /// **User tier**, on the same terms as [`run_user`]. Not restricted to
 /// [`TRUSTED_BIN_DIRS`], because `--dev` drives tools that legitimately live in
@@ -1019,11 +1033,22 @@ pub fn sudo(cmd: &str, args: &[&str]) -> bool {
 /// `$PATH` ([`which_path`]) and the child keeps the caller's environment; for
 /// root that `$PATH` is the one [`harden_path_for_root`] left.
 /// Privileged callers use [`capture_trusted`].
-pub fn capture(cmd: &str, args: &[&str]) -> Option<String> {
-    capture_in(&env::var_os("PATH").unwrap_or_default(), cmd, args)
+pub fn capture_in_dir(at: &Path, cmd: &str, args: &[&str]) -> Option<String> {
+    let paths = env::var_os("PATH").unwrap_or_default();
+    let program = which_path_in(cmd, &paths)?;
+    let out = user_command(&program, args)
+        .current_dir(at)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// [`capture`] over an explicit search path (see [`run_user_in`]).
+/// [`capture_in_dir`] over an explicit search path (see [`run_user_in`]), and
+/// whatever the exit status was.
+#[cfg(test)]
 fn capture_in(paths: &OsStr, cmd: &str, args: &[&str]) -> Option<String> {
     let program = which_path_in(cmd, paths)?;
     capture_program(&program, args, false)

@@ -18,6 +18,10 @@
 //   `pnpm store prune`.
 // * **go**'s module cache is read-only; `rm -rf` fails. Use `go clean
 //   -modcache`.
+// * A tool that empties its own cache is told which directory that is: the one
+//   that was checked and measured, with nothing mounted inside it. Left to
+//   itself it reads a project file in the current directory, and it deletes
+//   whatever is mounted in front of it.
 // * **deno**'s directory is not only a cache: `location_data` holds the
 //   localStorage and the default KV database of the scripts that were run,
 //   which no download brings back, and `deno clean` removes it with the rest.
@@ -49,6 +53,9 @@ pub struct DevCache {
     pub needs_redownload: bool,
     /// Short note shown in the summary (e.g. "store prune", "re-extract only").
     pub note: &'static str,
+    /// The directories the tool that cleans this is told to empty, the main one
+    /// first (see [`by_tool`]). Empty where we empty it ourselves.
+    dirs: Vec<PathBuf>,
 }
 
 /// The variables that move a cache which `--dev` empties, and which
@@ -63,7 +70,13 @@ pub(crate) const MOVABLE_CACHES: &[&str] = &[
     "GOPATH",
     "PIP_CACHE_DIR",
     "COMPOSER_CACHE_DIR",
+    "COMPOSER_CACHE_FILES_DIR",
+    "COMPOSER_CACHE_REPO_DIR",
+    "COMPOSER_CACHE_VCS_DIR",
     "NUGET_PACKAGES",
+    "NUGET_HTTP_CACHE_PATH",
+    "NUGET_PLUGINS_CACHE_PATH",
+    "NUGET_SCRATCH",
     "RUSTUP_HOME",
 ];
 
@@ -125,73 +138,166 @@ fn reported(root: Root) -> Option<PathBuf> {
     }
 }
 
+/// Where `tool` is asked and run from: `/`, where there is no project. uv and
+/// NuGet read a file in the current directory, or above it, that can name the
+/// cache they empty, and so does Composer. pnpm picks its store by the file
+/// system it is run on, so it is run from `$HOME`.
+fn tool_dir(tool: &str) -> PathBuf {
+    let home = (tool == "pnpm").then(utils::home_dir).flatten();
+    home.map_or_else(|| PathBuf::from("/"), PathBuf::from)
+}
+
+/// The path in what a tool printed when asked for a directory: its last line,
+/// or what follows `global-packages:` for NuGet.
+fn printed_path(out: &str) -> Option<PathBuf> {
+    let line = out.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    let named = line.split_once("global-packages:");
+    let path = Path::new(named.map_or(line, |(_, rest)| rest.trim()));
+    path.is_absolute().then(|| path.components().collect())
+}
+
+fn ask(tool: &str, question: &[&str]) -> Option<PathBuf> {
+    let out = utils::capture_in_dir(&tool_dir(tool), tool, question)?;
+    printed_path(&out)
+}
+
+/// Where the cache that `tool` empties is. Its own variable settles that.
+/// Otherwise the tool is asked, since its settings can put the cache anywhere,
+/// and a place they name is checked like one a variable names, and said, since
+/// nothing else would show where it is. `known`, from the environment and the
+/// defaults, stands when there is no answer.
+fn asking(known: Root, var: &str, tool: &str, question: &[&str]) -> Root {
+    let set = std::env::var_os(var).is_some_and(|value| !value.is_empty());
+    if set || matches!(known, Root::Refused(_)) || !utils::which(tool) {
+        return known;
+    }
+    match ask(tool, question) {
+        Some(dir) if !matches!(&known, Root::Dir(k) if *k == dir) => {
+            let question = question.join(" ");
+            let root = env_root(
+                &format!("`{tool} {question}` says {}", dir.display()),
+                dir.clone(),
+            );
+            if matches!(root, Root::Dir(_)) {
+                let dir = dir.display();
+                utils::info(&format!("{tool}: its settings put the cache in {dir}"));
+            }
+            root
+        }
+        _ => known,
+    }
+}
+
+/// Why a tool is not to empty `dir`. A tool deletes what is in front of it, a
+/// file system mounted inside included.
+fn mounted_inside(dir: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(dir).ok()?;
+    match Mounts::read() {
+        Ok(mounts) => mounts
+            .below(&real)
+            .next()
+            .map(|mount| format!("{} is mounted inside its cache", mount.display())),
+        Err(why) => Some(format!("Could not read the list of mounts ({why})")),
+    }
+}
+
+/// `cache` as one that its own tool empties, at `dir`: the resolved path, which
+/// the tool is then told. Not listed while anything is mounted inside.
+fn by_tool(cache: Option<DevCache>, dir: Option<&Path>) -> Option<DevCache> {
+    let cache = cache?;
+    let dir = std::fs::canonicalize(dir?).ok()?;
+    handed_over(cache, vec![dir])
+}
+
+/// `cache` with `dirs` for its tool to empty, unless something is mounted inside
+/// one of them.
+fn handed_over(cache: DevCache, dirs: Vec<PathBuf>) -> Option<DevCache> {
+    if let Some(why) = dirs.iter().find_map(|dir| mounted_inside(dir)) {
+        utils::skip(&format!("{}: {why}, so it is left alone", cache.name));
+        return None;
+    }
+    Some(DevCache { dirs, ..cache })
+}
+
+/// What `dirs` hold together. One that is inside another, or is the same, is
+/// counted once.
+fn held(dirs: &[PathBuf]) -> u64 {
+    let mut outermost: Vec<&PathBuf> = dirs.iter().collect();
+    // A folder sorts right before what is inside it.
+    outermost.sort();
+    outermost.dedup_by(|dir, kept| dir.starts_with(kept));
+    outermost.into_iter().map(|dir| utils::dir_size(dir)).sum()
+}
+
+/// Whether a tool would reach somewhere else through one of `subs`, the folders
+/// it empties below `dir`: what a link there leads to was not measured or
+/// checked, so the tool is not run.
+fn links_out(name: &str, dir: &Path, subs: &[&str]) -> bool {
+    let link = subs
+        .iter()
+        .map(|sub| dir.join(sub))
+        .find(|sub| is_link(sub));
+    if let Some(link) = &link {
+        let link = link.display();
+        utils::skip(&format!("{name}: {link} is a link, so it is left alone"));
+    }
+    link.is_some()
+}
+
+/// What makes a tool empty `dirs`, whatever else it would have worked out.
+fn pinned(name: &str, dirs: &[PathBuf]) -> Vec<(&'static str, PathBuf)> {
+    let vars: &[&'static str] = match name {
+        "uv" => &["UV_CACHE_DIR"],
+        "pip" => &["PIP_CACHE_DIR"],
+        "go modules" => &["GOMODCACHE"],
+        "nuget" => &["NUGET_PACKAGES"],
+        "ccache" => &["CCACHE_DIR"],
+        // Composer empties four directories, and each can be moved by itself.
+        "composer" => &[
+            "COMPOSER_CACHE_DIR",
+            "COMPOSER_CACHE_FILES_DIR",
+            "COMPOSER_CACHE_REPO_DIR",
+            "COMPOSER_CACHE_VCS_DIR",
+        ],
+        _ => &[],
+    };
+    vars.iter().copied().zip(dirs.iter().cloned()).collect()
+}
+
 /// Resolve `pnpm store path` at runtime. Falls back to `~/.local/share/pnpm/store`
-/// only if pnpm isn't on PATH.
-///
-/// The default location is checked first because asking pnpm costs ~280 ms — it
-/// is a Node program, so the answer arrives after a full interpreter startup.
-/// When the store is where pnpm puts it by default, that subprocess tells us
-/// nothing we did not already know. A relocated store (`store-dir` in
-/// `.npmrc`, or a pnpm-managed Node install) still falls through to asking.
+/// when pnpm does not answer.
 fn pnpm_store_path() -> Option<PathBuf> {
-    if let Some(default) = home_join(".local/share/pnpm/store") {
-        if default.is_dir() {
-            return Some(default);
-        }
-    }
-    if utils::which("pnpm") {
-        if let Some(out) = utils::capture("pnpm", &["store", "path"]) {
-            if !out.is_empty() {
-                return Some(PathBuf::from(out));
-            }
-        }
-    }
-    home_join(".local/share/pnpm/store")
+    utils::which("pnpm")
+        .then(|| ask("pnpm", &["store", "path"]))
+        .flatten()
+        .or_else(|| home_join(".local/share/pnpm/store"))
 }
 
-/// Resolve `go env GOMODCACHE`. Falls back to `$GOPATH/pkg/mod` then `~/go/pkg/mod`.
-///
-/// `GOMODCACHE` and `GOPATH` are read from the environment first: when either is
-/// set we already have the answer, and `go env` would only echo it back. Same
-/// default-first shortcut as pnpm, though `go env` is cheap by comparison.
+/// Resolve `go env GOMODCACHE`, which also knows what `go env -w` saved. Falls
+/// back to `$GOPATH/pkg/mod` then `~/go/pkg/mod`.
 fn go_modcache_path() -> Root {
-    for var in ["GOMODCACHE", "GOPATH"] {
-        if let Ok(val) = std::env::var(var) {
-            if !val.is_empty() {
-                // GOPATH is a list, and the module cache lives under its first
-                // entry. Joining the whole string made `/a:/b` into `/a:/b/pkg/mod`.
-                let path = if var == "GOMODCACHE" {
-                    PathBuf::from(&val)
-                } else {
-                    std::env::split_paths(&val)
-                        .next()
-                        .unwrap_or_default()
-                        .join("pkg/mod")
-                };
-                return env_root(&format!("{var}={val}"), path);
-            }
-        }
+    let set = |var| {
+        std::env::var(var)
+            .ok()
+            .filter(|value: &String| !value.is_empty())
+    };
+    if let Some(val) = set("GOMODCACHE") {
+        return env_root(&format!("GOMODCACHE={val}"), PathBuf::from(val));
     }
-    if let Some(default) = home_join("go/pkg/mod") {
-        if default.is_dir() {
-            return Root::Dir(default);
+    let known = match set("GOPATH") {
+        // GOPATH is a list, and the module cache lives under its first entry.
+        // Joining the whole string made `/a:/b` into `/a:/b/pkg/mod`.
+        Some(val) => {
+            let first = std::env::split_paths(&val).next().unwrap_or_default();
+            env_root(&format!("GOPATH={val}"), first.join("pkg/mod"))
         }
-    }
-    if utils::which("go") {
-        if let Some(out) = utils::capture("go", &["env", "GOMODCACHE"]) {
-            if !out.is_empty() {
-                return env_root(
-                    &format!("`go env GOMODCACHE` says {out}"),
-                    PathBuf::from(out),
-                );
-            }
-        }
-    }
-    home_join("go/pkg/mod").map_or(Root::Absent, Root::Dir)
+        None => home_join("go/pkg/mod").map_or(Root::Absent, Root::Dir),
+    };
+    asking(known, "GOMODCACHE", "go", &["env", "GOMODCACHE"])
 }
 
-/// Resolve `uv cache dir`. Falls back to `~/.cache/uv`, honouring
-/// `UV_CACHE_DIR` and `XDG_CACHE_HOME` before spawning uv.
+/// Resolve `uv cache dir`, which also knows what `uv.toml` sets. Falls back to
+/// `~/.cache/uv`, honouring `XDG_CACHE_HOME`.
 fn uv_cache_path() -> Root {
     if let Ok(val) = std::env::var("UV_CACHE_DIR") {
         if !val.is_empty() {
@@ -207,17 +313,7 @@ fn uv_cache_path() -> Root {
         Some(x) => env_root(&format!("XDG_CACHE_HOME={}", x.display()), x.join("uv")),
         None => home_join(".cache/uv").map_or(Root::Absent, Root::Dir),
     };
-    if matches!(&default, Root::Dir(d) if d.is_dir()) {
-        return default;
-    }
-    if utils::which("uv") {
-        if let Some(out) = utils::capture("uv", &["cache", "dir"]) {
-            if !out.is_empty() {
-                return env_root(&format!("`uv cache dir` says {out}"), PathBuf::from(out));
-            }
-        }
-    }
-    default
+    asking(default, "UV_CACHE_DIR", "uv", &["cache", "dir"])
 }
 
 /// Resolve `deno info` cache root. Falls back to `~/.cache/deno`.
@@ -243,7 +339,7 @@ fn conda_cache_paths() -> Vec<PathBuf> {
                 return writable_conda_caches(dirs);
             }
         }
-        if let Some(out) = utils::capture("conda", &["info", "--json"]) {
+        if let Some(out) = utils::capture_in_dir(&tool_dir("conda"), "conda", &["info", "--json"]) {
             if let Some(dirs) = parse_conda_pkgs_dirs(&out) {
                 return writable_conda_caches(dirs.into_iter().map(PathBuf::from));
             }
@@ -517,7 +613,13 @@ fn ccache_dir_path() -> Root {
             return env_root(&format!("CCACHE_DIR={env}"), PathBuf::from(env));
         }
     }
-    home_join(".cache/ccache").map_or(Root::Absent, Root::Dir)
+    let known = home_join(".cache/ccache").map_or(Root::Absent, Root::Dir);
+    asking(
+        known,
+        "CCACHE_DIR",
+        "ccache",
+        &["--get-config", "cache_dir"],
+    )
 }
 
 /// A cache that the environment can move, found the way the tool finds it: its
@@ -549,18 +651,42 @@ fn relocatable_root(var: &str, xdg_subdir: Option<&str>, home_default: &str) -> 
 
 /// pip's cache: `PIP_CACHE_DIR`, else `$XDG_CACHE_HOME/pip`, else `~/.cache/pip`.
 fn pip_cache_path() -> Root {
-    relocatable_root("PIP_CACHE_DIR", Some("pip"), ".cache/pip")
+    let known = relocatable_root("PIP_CACHE_DIR", Some("pip"), ".cache/pip");
+    asking(known, "PIP_CACHE_DIR", "pip", &["cache", "dir"])
 }
 
 /// Composer's cache: `COMPOSER_CACHE_DIR`, else `$XDG_CACHE_HOME/composer`, else
 /// `~/.cache/composer`.
 fn composer_cache_path() -> Root {
-    relocatable_root("COMPOSER_CACHE_DIR", Some("composer"), ".cache/composer")
+    let known = relocatable_root("COMPOSER_CACHE_DIR", Some("composer"), ".cache/composer");
+    let question = ["config", "--global", "cache-dir", "--no-interaction"];
+    asking(known, "COMPOSER_CACHE_DIR", "composer", &question)
 }
 
 /// NuGet's global package cache: `NUGET_PACKAGES`, else `~/.nuget/packages`.
 fn nuget_cache_path() -> Root {
-    relocatable_root("NUGET_PACKAGES", None, ".nuget/packages")
+    let known = relocatable_root("NUGET_PACKAGES", None, ".nuget/packages");
+    if !nuget_can_be_asked() {
+        return known;
+    }
+    let question = ["nuget", "locals", "global-packages", "--list"];
+    asking(known, "NUGET_PACKAGES", "dotnet", &question)
+}
+
+/// Where NuGet keeps what is not packages: `NuGet` in the XDG data directory.
+fn nuget_data_dir() -> Option<PathBuf> {
+    let named = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let data = named.filter(|dir| dir.is_absolute());
+    data.or_else(|| home_join(".local/share"))
+        .map(|dir| dir.join("NuGet"))
+}
+
+/// Whether `dotnet nuget` can be run for a question. The first time, it removes
+/// the HTTP cache under its old name, `v3-cache`, which a question and a dry run
+/// must not do.
+fn nuget_can_be_asked() -> bool {
+    !nuget_data_dir()
+        .is_some_and(|dir| dir.join("v3-cache").exists() && !dir.join("Migrations/1").exists())
 }
 
 // ─── Scanners (read-only) ────────────────────────────
@@ -579,6 +705,7 @@ fn scan_simple(name: &'static str, path: Option<PathBuf>, note: &'static str) ->
         size,
         needs_redownload: false,
         note,
+        dirs: Vec::new(),
     })
 }
 
@@ -600,6 +727,7 @@ fn scan_redownload(
         size,
         needs_redownload: true,
         note,
+        dirs: Vec::new(),
     })
 }
 
@@ -632,6 +760,7 @@ fn scan_deno(root: Option<PathBuf>) -> Option<DevCache> {
         size,
         needs_redownload: false,
         note: "safe (KV and localStorage kept)",
+        dirs: Vec::new(),
     })
 }
 
@@ -785,6 +914,7 @@ fn scan_npx() -> Option<DevCache> {
         size,
         needs_redownload: true,
         note: "re-download on next npx run",
+        dirs: Vec::new(),
     })
 }
 
@@ -804,15 +934,13 @@ fn scan_bun() -> Vec<DevCache> {
 }
 
 fn scan_pnpm() -> Vec<DevCache> {
-    one(scan_simple(
+    let dir = needs_tool(
         "pnpm",
-        needs_tool(
-            "pnpm",
-            "pnpm",
-            pnpm_store_path().map_or(Root::Absent, Root::Dir),
-        ),
-        "store prune",
-    ))
+        "pnpm",
+        pnpm_store_path().map_or(Root::Absent, Root::Dir),
+    );
+    let cache = scan_simple("pnpm", dir.clone(), "store prune");
+    one(by_tool(cache, dir.as_deref()))
 }
 
 fn scan_deno_dir() -> Vec<DevCache> {
@@ -821,12 +949,23 @@ fn scan_deno_dir() -> Vec<DevCache> {
 
 // ── Python ecosystem ──
 
+/// Without pip we empty its cache ourselves, around whatever is mounted there.
 fn scan_pip() -> Vec<DevCache> {
-    one(scan_simple("pip", reported(pip_cache_path()), "safe"))
+    let dir = reported(pip_cache_path());
+    let cache = scan_simple("pip", dir.clone(), "safe");
+    if !utils::which("pip") {
+        return one(cache);
+    }
+    let subs = ["http", "http-v2", "wheels", "selfcheck"];
+    if cache.is_some() && dir.as_deref().is_some_and(|d| links_out("pip", d, &subs)) {
+        return Vec::new();
+    }
+    one(by_tool(cache, dir.as_deref()))
 }
 
 fn scan_uv() -> Vec<DevCache> {
-    let cache = scan_simple("uv", reported(uv_cache_path()), "safe");
+    let dir = reported(uv_cache_path());
+    let cache = scan_simple("uv", dir.clone(), "safe");
     let home = utils::home_dir();
     let vars: Vec<_> = std::env::vars_os().collect();
     let home = home.as_deref().map(Path::new);
@@ -837,7 +976,11 @@ fn scan_uv() -> Vec<DevCache> {
         );
         return Vec::new();
     }
-    one(cache)
+    one(if utils::which("uv") {
+        by_tool(cache, dir.as_deref())
+    } else {
+        cache
+    })
 }
 
 /// Whether uv is set to install packages as symlinks into its cache, so that
@@ -891,6 +1034,10 @@ fn scan_conda() -> Vec<DevCache> {
         return Vec::new();
     }
     let dirs = conda_cache_paths();
+    if let Some(why) = dirs.iter().find_map(|dir| mounted_inside(dir)) {
+        utils::skip(&format!("conda: {why}, so it is left alone"));
+        return Vec::new();
+    }
     let packages = conda_packages_are_safe();
     if !packages && !dirs.is_empty() {
         utils::skip(
@@ -904,6 +1051,7 @@ fn scan_conda() -> Vec<DevCache> {
         size,
         needs_redownload: false,
         note: "safe",
+        dirs: Vec::new(),
     }))
 }
 
@@ -911,22 +1059,88 @@ fn scan_conda() -> Vec<DevCache> {
 
 /// `ccache -C` empties the whole cache: the next build compiles everything again.
 fn scan_ccache() -> Vec<DevCache> {
-    one(scan_redownload(
+    let dir = needs_tool("ccache", "ccache", ccache_dir_path());
+    let cache = scan_redownload(
         "ccache",
-        needs_tool("ccache", "ccache", ccache_dir_path()),
+        dir.clone(),
         "empties the compile cache; next build recompiles",
-    ))
+    );
+    one(by_tool(cache, dir.as_deref()))
 }
 
 // ── .NET ──
 
 /// The packages that projects build against are read from here.
 fn scan_nuget() -> Vec<DevCache> {
-    one(scan_redownload(
-        "nuget",
-        needs_tool("nuget", "dotnet", nuget_cache_path()),
-        "re-download on next restore",
-    ))
+    let dir = needs_tool("nuget", "dotnet", nuget_cache_path());
+    let cache = scan_redownload("nuget", dir.clone(), "re-download on next restore");
+    if cache.is_some() && !nuget_others_are_safe() {
+        return Vec::new();
+    }
+    one(by_tool(cache, dir.as_deref()))
+}
+
+/// `dotnet nuget locals all --clear` empties more than the packages: the HTTP
+/// cache, the plugins cache and a scratch directory, which variables such as
+/// `XDG_DATA_HOME`, `TMPDIR` and `NUGET_SCRATCH` move. Each is checked like the
+/// packages, and nothing may be mounted in any of them.
+fn nuget_others_are_safe() -> bool {
+    let Some(others) = nuget_others() else {
+        utils::skip("nuget: dotnet did not say what it would empty, so it is left alone");
+        return false;
+    };
+    let mut dirs: Vec<PathBuf> = nuget_data_dir().into_iter().collect();
+    for (name, path) in others {
+        match env_root(&format!("NuGet's {name} {}", path.display()), path) {
+            Root::Dir(dir) => dirs.push(dir),
+            Root::Absent => {}
+            Root::Refused(why) => {
+                utils::error(&format!("Not cleaning {why}"));
+                return false;
+            }
+        }
+    }
+    let mounted = dirs.iter().find_map(|dir| mounted_inside(dir));
+    if let Some(why) = &mounted {
+        utils::skip(&format!("nuget: {why}, so it is left alone"));
+    }
+    mounted.is_none()
+}
+
+/// Those directories as NuGet lists them, `name: path`, or as their variables
+/// name them where it cannot be asked.
+fn nuget_others() -> Option<Vec<(String, PathBuf)>> {
+    if !nuget_can_be_asked() {
+        let moved = [
+            "NUGET_HTTP_CACHE_PATH",
+            "NUGET_PLUGINS_CACHE_PATH",
+            "NUGET_SCRATCH",
+        ];
+        let set = |var: &str| std::env::var_os(var).filter(|value| !value.is_empty());
+        let named = moved.iter().filter_map(|var| {
+            let value = set(var)?;
+            Some((var.to_string(), PathBuf::from(value)))
+        });
+        return Some(named.collect());
+    }
+    let question = ["nuget", "locals", "all", "--list"];
+    let list = utils::capture_in_dir(&tool_dir("dotnet"), "dotnet", &question)?;
+    let others = nuget_listed(&list);
+    // An answer that names none of them is not one that can be checked.
+    (!others.is_empty()).then_some(others)
+}
+
+/// The lines of `locals all --list` apart from the packages. Older SDKs start
+/// each with `info : `.
+fn nuget_listed(list: &str) -> Vec<(String, PathBuf)> {
+    let lines = list.lines().filter_map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("info : ").unwrap_or(line);
+        line.split_once(": ")
+    });
+    let others = lines.filter(|(name, _)| !name.ends_with("global-packages"));
+    let paths = others.map(|(name, path)| (name.to_string(), PathBuf::from(path.trim())));
+    paths.filter(|(_, path)| path.is_absolute()).collect()
 }
 
 // ── Rust ──
@@ -1092,11 +1306,9 @@ fn clean_rustup_tmp(tmp: &Path) -> u64 {
 // ── Go ──
 
 fn scan_go() -> Vec<DevCache> {
-    one(scan_redownload(
-        "go modules",
-        needs_tool("go modules", "go", go_modcache_path()),
-        "re-download on next build",
-    ))
+    let dir = needs_tool("go modules", "go", go_modcache_path());
+    let cache = scan_redownload("go modules", dir.clone(), "re-download on next build");
+    one(by_tool(cache, dir.as_deref()))
 }
 
 // ── Ruby ──
@@ -1114,17 +1326,91 @@ fn scan_gem() -> Vec<DevCache> {
         size: 0,
         needs_redownload: true,
         note: "old versions; locked projects need bundle install",
+        dirs: Vec::new(),
     }]
 }
 
 // ── PHP ──
 
+/// The directories `composer clear-cache` empties below its first: what the
+/// list of its settings calls each, and its name there unless moved.
+const COMPOSER_SUBDIRS: [(&str, &str); 3] = [
+    ("cache-files-dir", "files"),
+    ("cache-repo-dir", "repo"),
+    ("cache-vcs-dir", "vcs"),
+];
+
+/// The path `composer config --list` gives for `key`: what follows the name, or
+/// what follows in parentheses where the value is a template.
+fn listed(list: &str, key: &str) -> Option<PathBuf> {
+    let value = list.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix('[')?.strip_prefix(key)?;
+        rest.strip_prefix("] ")
+    })?;
+    let resolved = value
+        .starts_with('{')
+        .then(|| value.split_once(" (")?.1.strip_suffix(')'))
+        .flatten();
+    let path = Path::new(resolved.unwrap_or(value));
+    path.is_absolute().then(|| path.components().collect())
+}
+
+/// `main` and the three directories beside it, as Composer's settings have
+/// them, each checked like any other a setting names. `None` where one of them
+/// must not be emptied.
+fn composer_dirs(main: &Path) -> Option<Vec<PathBuf>> {
+    let question = ["config", "--global", "--list", "--no-interaction"];
+    let list = utils::capture_in_dir(&tool_dir("composer"), "composer", &question);
+    let list = list.unwrap_or_default();
+    let mut dirs = vec![main.to_path_buf()];
+    for (key, below) in COMPOSER_SUBDIRS {
+        let usual = main.join(below);
+        let dir = listed(&list, key).unwrap_or_else(|| usual.clone());
+        if dir != usual {
+            let label = format!("composer's {key} {}", dir.display());
+            if let Root::Refused(why) = env_root(&label, dir.clone()) {
+                utils::error(&format!("Not cleaning {why}"));
+                return None;
+            }
+            utils::info(&format!(
+                "composer: its settings put {key} in {}",
+                dir.display()
+            ));
+        }
+        dirs.push(dir);
+    }
+    Some(dirs)
+}
+
 fn scan_composer() -> Vec<DevCache> {
-    one(scan_simple(
-        "composer",
-        needs_tool("composer", "composer", composer_cache_path()),
-        "safe",
-    ))
+    let Some(main) = needs_tool("composer", "composer", composer_cache_path()) else {
+        return Vec::new();
+    };
+    let Some(dirs) = composer_dirs(&main) else {
+        return Vec::new();
+    };
+    // A link is not followed, as for every cache that is measured.
+    if let Some(link) = dirs.iter().find(|dir| is_link(dir)) {
+        let link = link.display();
+        utils::skip(&format!("composer: {link} is a link, so it is left alone"));
+        return Vec::new();
+    }
+    let dirs: Vec<PathBuf> = dirs
+        .into_iter()
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
+        .collect();
+    let size = held(&dirs);
+    if size == 0 {
+        return Vec::new();
+    }
+    let cache = DevCache {
+        name: "composer",
+        size,
+        needs_redownload: false,
+        note: "safe",
+        dirs: Vec::new(),
+    };
+    one(handed_over(cache, dirs))
 }
 
 // ── JVM ──
@@ -1359,6 +1645,7 @@ fn scan_maven(path: Option<PathBuf>) -> Option<DevCache> {
         size,
         needs_redownload: true,
         note: "re-download on next build; what was installed here is kept",
+        dirs: Vec::new(),
     })
 }
 
@@ -1516,11 +1803,31 @@ fn run_tool(c: &DevCache, cmd: &str, args: &[&str]) -> bool {
         .collect::<Vec<_>>()
         .join(" ");
     utils::info(&format!("Cleaning {}: {command}", c.name));
-    let ok = utils::run_user_quiet(cmd, args);
+    let set = pinned(c.name, &c.dirs);
+    let ok = utils::run_user_quiet(&tool_dir(cmd), &set, cmd, args);
     if !ok {
         utils::error(&format!("{}: `{command}` failed", c.name));
     }
     ok
+}
+
+/// Have the tool empty the cache that was measured, and say how much went.
+/// The mounts and the path are looked at again: `--deep` waits for an answer in
+/// between.
+fn tool_clean(c: &DevCache, cmd: &str, args: &[&str]) -> u64 {
+    let Some(main) = c.dirs.first() else {
+        return 0;
+    };
+    // Gone, or a link put in its place, and it is no longer what was checked.
+    if std::fs::canonicalize(main).ok().as_ref() != Some(main) {
+        return 0;
+    }
+    if let Some(why) = c.dirs.iter().find_map(|dir| mounted_inside(dir)) {
+        utils::skip(&format!("{}: {why}, so it is left alone", c.name));
+        return 0;
+    }
+    run_tool(c, cmd, args);
+    c.size.saturating_sub(held(&c.dirs))
 }
 
 /// One result line per cleaned cache. The tools' own output is captured now, so
@@ -1570,15 +1877,10 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
 
         // pnpm: hard-linked store — NEVER touch directly.
         //
-        // Every command-driven cleaner below takes its "before" size from
-        // `c.size`, which scan_all already measured. Re-walking here doubled the
-        // cost of the largest trees for a number we were holding.
-        "pnpm" => {
-            let before = c.size;
-            run_tool(c, "pnpm", &["store", "prune"]);
-            let after = pnpm_store_path().map(|p| utils::dir_size(&p)).unwrap_or(0);
-            before.saturating_sub(after)
-        }
+        // Every command-driven cleaner takes its "before" size from `c.size`,
+        // which scan_all already measured. Re-walking here doubled the cost of
+        // the largest trees for a number we were holding.
+        "pnpm" => tool_clean(c, "pnpm", &["store", "prune"]),
 
         // Not `deno clean`: it removes `location_data` with the rest.
         "deno" => deno_dir_path()
@@ -1588,40 +1890,22 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
             .unwrap_or(0),
 
         // ── Python ──
-        "pip" => {
-            if utils::which("pip") {
-                let before = c.size;
-                run_tool(c, "pip", &["cache", "purge"]);
-                let after = pip_cache_path()
-                    .dir()
-                    .map(|p| utils::dir_size(&p))
-                    .unwrap_or(0);
-                before.saturating_sub(after)
-            } else {
-                pip_cache_path()
-                    .dir()
-                    .as_deref()
-                    .map(clean_dir_contents)
-                    .unwrap_or(0)
-            }
-        }
-        "uv" => {
-            if utils::which("uv") {
-                let before = c.size;
-                run_tool(c, "uv", &["cache", "clean"]);
-                let after = uv_cache_path()
-                    .dir()
-                    .map(|p| utils::dir_size(&p))
-                    .unwrap_or(0);
-                before.saturating_sub(after)
-            } else {
-                uv_cache_path()
-                    .dir()
-                    .as_deref()
-                    .map(clean_dir_contents)
-                    .unwrap_or(0)
-            }
-        }
+        "pip" => match c.dirs.first() {
+            Some(_) => tool_clean(c, "pip", &["cache", "purge"]),
+            None => pip_cache_path()
+                .dir()
+                .as_deref()
+                .map(clean_dir_contents)
+                .unwrap_or(0),
+        },
+        "uv" => match c.dirs.first() {
+            Some(_) => tool_clean(c, "uv", &["cache", "clean"]),
+            None => uv_cache_path()
+                .dir()
+                .as_deref()
+                .map(clean_dir_contents)
+                .unwrap_or(0),
+        },
         "pipenv" => home_join(".cache/pipenv")
             .as_deref()
             .map(clean_dir_contents)
@@ -1662,15 +1946,7 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
         // ── Go ──
         // Use the official command here because the module cache often
         // contains read-only files; direct deletion is less reliable.
-        "go modules" => {
-            let before = c.size;
-            run_tool(c, "go", &["clean", "-modcache"]);
-            let after = go_modcache_path()
-                .dir()
-                .map(|p| utils::dir_size(&p))
-                .unwrap_or(0);
-            before.saturating_sub(after)
-        }
+        "go modules" => tool_clean(c, "go", &["clean", "-modcache"]),
 
         // ── Ruby ──
         "ruby gems (old versions)" => {
@@ -1689,18 +1965,13 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
         // ── PHP ──
         // Prefer Composer's own cache command when it exists instead of
         // blindly deleting the directory.
-        "composer" => {
-            let before = c.size;
-            run_tool(c, "composer", &["clear-cache", "--no-interaction"]);
-            let after = composer_cache_path()
-                .dir()
-                .map(|p| utils::dir_size(&p))
-                .unwrap_or(0);
-            before.saturating_sub(after)
-        }
+        "composer" => tool_clean(c, "composer", &["clear-cache", "--no-interaction"]),
 
         "conda" => {
             let dirs = conda_cache_paths();
+            if dirs.iter().any(|dir| mounted_inside(dir).is_some()) {
+                return 0;
+            }
             let packages = conda_packages_are_safe();
             let what: &[&str] = if packages {
                 &["clean", "--all", "--yes"]
@@ -1718,26 +1989,10 @@ fn clean_one(c: &DevCache, deep: bool, dry_run: bool) -> u64 {
         }
 
         // ── C/C++ ──
-        "ccache" => {
-            let before = c.size;
-            run_tool(c, "ccache", &["-C"]);
-            let after = ccache_dir_path()
-                .dir()
-                .map(|p| utils::dir_size(&p))
-                .unwrap_or(0);
-            before.saturating_sub(after)
-        }
+        "ccache" => tool_clean(c, "ccache", &["-C"]),
 
         // ── .NET ──
-        "nuget" => {
-            let before = c.size;
-            run_tool(c, "dotnet", &["nuget", "locals", "all", "--clear"]);
-            let after = nuget_cache_path()
-                .dir()
-                .map(|p| utils::dir_size(&p))
-                .unwrap_or(0);
-            before.saturating_sub(after)
-        }
+        "nuget" => tool_clean(c, "dotnet", &["nuget", "locals", "all", "--clear"]),
 
         // ── JVM ──
         "gradle" => {

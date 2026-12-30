@@ -62,12 +62,14 @@ fn test_cleanable_size_skips_redownload_without_deep() {
             size: 100,
             needs_redownload: false,
             note: "",
+            dirs: Vec::new(),
         },
         DevCache {
             name: "redl",
             size: 1000,
             needs_redownload: true,
             note: "",
+            dirs: Vec::new(),
         },
     ];
     assert_eq!(cleanable_size(&caches, false), 100);
@@ -906,4 +908,49 @@ fn test_the_tools_are_known_by_the_names_the_help_gives_them() {
     );
     assert!(names.iter().all(|name| is_tool(name)));
     assert!(!is_tool("pypoetry") && !is_tool("") && !is_tool("Cargo"));
+}
+
+#[test]
+fn test_a_composer_setting_is_read_as_the_path_it_comes_to() {
+    let list = "[cache-dir] /c\n\
+                [cache-files-dir] {$cache-dir}/files (/c/files)\n\
+                [cache-repo-dir] /elsewhere/repo/\n\
+                [cache-vcs-dir] relative/vcs\n";
+    assert_eq!(listed(list, "cache-files-dir"), Some("/c/files".into()));
+    assert_eq!(
+        listed(list, "cache-repo-dir"),
+        Some("/elsewhere/repo".into())
+    );
+    assert_eq!(listed(list, "cache-vcs-dir"), None);
+    assert_eq!(listed(list, "cache-read-only"), None);
+}
+
+#[test]
+fn test_a_folder_inside_another_is_counted_once() {
+    let tmp = TestDir::new("dev_held");
+    let (main, inside, beside) = (tmp.join("main"), tmp.join("main/files"), tmp.join("other"));
+    for dir in [&inside, &beside] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("blob"), vec![1u8; 32 * 1024]).unwrap();
+    }
+    let alone = held(&[main.clone(), inside.clone()]);
+    assert_eq!(alone, utils::dir_size(&main));
+    let want = alone + utils::dir_size(&beside);
+    assert_eq!(held(&[main.clone(), inside.clone(), beside.clone()]), want);
+    // In whatever order, and named twice.
+    let again = [inside, beside.clone(), main, beside];
+    assert_eq!(held(&again), want);
+    assert_eq!(held(&[]), 0);
+}
+
+#[test]
+fn test_what_nuget_lists_is_read_with_and_without_the_old_prefix() {
+    let now = "http-cache: /d/http-cache\nglobal-packages: /p/\ntemp: /tmp/NuGetScratchu\n";
+    let then = "info : http-cache: /d/http-cache\ninfo : global-packages: /p/\n\
+                info : temp: /tmp/NuGetScratchu\n";
+    let paths = |list| -> Vec<PathBuf> { nuget_listed(list).into_iter().map(|(_, p)| p).collect() };
+    let want: [PathBuf; 2] = ["/d/http-cache".into(), "/tmp/NuGetScratchu".into()];
+    assert_eq!(paths(now), want);
+    assert_eq!(paths(then), want);
+    assert!(nuget_listed("Welcome to .NET!\n").is_empty());
 }

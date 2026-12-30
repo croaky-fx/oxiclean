@@ -190,6 +190,7 @@ fn fake_first_run_dotnet(sb: &Sandbox, nuget: &Path, cert: &Path, banner_always:
         echo \"NOLOGO=$DOTNET_NOLOGO TELEMETRY=$DOTNET_CLI_TELEMETRY_OPTOUT CERT=$DOTNET_GENERATE_ASPNET_CERTIFICATE TOOLS=$DOTNET_ADD_GLOBAL_TOOLS_TO_PATH WORKLOAD=$DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK ARGS=$*\" >> '@LOG@'\n\
         if @BANNER@; then echo 'Welcome to .NET 99.0!'; echo 'Learn about HTTPS: https://aka.ms/dotnet-https'; fi\n\
         if [ \"$DOTNET_GENERATE_ASPNET_CERTIFICATE\" != false ]; then : > '@CERT@'; fi\n\
+        if [ \"$*\" = 'nuget locals all --list' ]; then echo \"temp: $HOME/scratch\"; fi\n\
         if [ \"$*\" = 'nuget locals all --clear' ]; then rm -rf '@NUGET@'/*; fi\n"
         .replace("@LOG@", sb.log.to_str().unwrap())
         .replace("@BANNER@", banner_if)
@@ -1476,6 +1477,475 @@ fn test_tools_are_never_asked_to_clean_a_directory_that_is_not_a_cache() {
     }
 }
 
+/// The tools that empty their own cache: the program, the variable that moves
+/// the cache, how it is asked where it is, how it is told to empty it, and
+/// where the cache is under `$HOME` when nothing moves it.
+const SELF_CLEANING: [(&str, &str, &str, &str, &str); 6] = [
+    (
+        "uv",
+        "UV_CACHE_DIR",
+        "cache dir",
+        "cache clean",
+        ".cache/uv",
+    ),
+    (
+        "pip",
+        "PIP_CACHE_DIR",
+        "cache dir",
+        "cache purge",
+        ".cache/pip",
+    ),
+    (
+        "go",
+        "GOMODCACHE",
+        "env GOMODCACHE",
+        "clean -modcache",
+        "go/pkg/mod",
+    ),
+    (
+        "composer",
+        "COMPOSER_CACHE_DIR",
+        "config --global cache-dir --no-interaction",
+        "clear-cache --no-interaction",
+        ".cache/composer",
+    ),
+    (
+        "dotnet",
+        "NUGET_PACKAGES",
+        "nuget locals global-packages --list",
+        "nuget locals all --clear",
+        ".nuget/packages",
+    ),
+    (
+        "ccache",
+        "CCACHE_DIR",
+        "--get-config cache_dir",
+        "-C",
+        ".cache/ccache",
+    ),
+];
+
+/// A fake tool that works out which cache is its own the way the real ones do:
+/// the variable, else what a `settings` file says in the directory it is run
+/// from, else what one says in `$HOME`, else the default. It empties whatever
+/// that comes to.
+fn fake_with_settings(sb: &Sandbox, tool: &str, var: &str, ask: &str, clean: &str, default: &Path) {
+    let prefix = if tool == "dotnet" {
+        "global-packages: "
+    } else {
+        ""
+    };
+    let script = "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+                  dir=$@VAR@\n\
+                  [ -z \"$dir\" ] && [ -f ./settings ] && dir=$(cat ./settings)\n\
+                  [ -z \"$dir\" ] && [ -f \"$HOME/settings\" ] && dir=$(cat \"$HOME/settings\")\n\
+                  [ -z \"$dir\" ] && dir='@DEFAULT@'\n\
+                  echo \"$*\" >> '@LOG@'\n\
+                  [ \"$*\" = '@ASK@' ] && echo \"@PREFIX@$dir\"\n\
+                  [ \"$*\" = '@CLEAN@' ] && rm -rf \"$dir\"/*\n\
+                  [ \"$*\" = 'nuget locals all --list' ] && echo \"temp: $HOME/scratch\"\n\
+                  exit 0\n"
+        .replace("@VAR@", var)
+        .replace("@DEFAULT@", default.to_str().unwrap())
+        .replace("@LOG@", sb.log.to_str().unwrap())
+        .replace("@PREFIX@", prefix)
+        .replace("@ASK@", ask)
+        .replace("@CLEAN@", clean);
+    write_exec(&sb.bin.join(tool), &script);
+}
+
+#[test]
+fn test_a_project_file_cannot_point_a_tool_at_another_folder() {
+    // uv, Composer and NuGet read a file in the current directory that names
+    // the cache. Standing in a project must not decide what gets emptied.
+    for (tool, var, ask, clean, place) in SELF_CLEANING {
+        let sb = Sandbox::new("project_file");
+        let precious = precious_files(&sb);
+        let cache = sb.home.join(place);
+        fill_cache(&cache);
+        fake_with_settings(&sb, tool, var, ask, clean, &cache);
+        let project = sb.root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let named = sb.home.join("Pictures");
+        fixture::make_dirs(&named);
+        fs::write(named.join("photo"), "photo").unwrap();
+        fs::write(project.join("settings"), named.to_str().unwrap()).unwrap();
+
+        let out = sb
+            .oxiclean(&["--dev", "--yes", "--deep"])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+
+        assert!(named.join("photo").is_file(), "{tool}\n{}", report(&out));
+        assert!(survive(&precious), "{tool}\n{}", report(&out));
+        assert!(out.status.success(), "{tool}\n{}", report(&out));
+        assert_eq!(entries(&cache), 0, "{tool}\n{}", report(&out));
+        sb.cleanup();
+    }
+}
+
+#[test]
+fn test_a_cache_moved_in_a_tools_settings_is_the_one_measured_and_emptied() {
+    // The default place still holds something, as it does after a move.
+    for (tool, var, ask, clean, place) in SELF_CLEANING {
+        let sb = Sandbox::new("moved_in_settings");
+        let left_behind = sb.home.join(place);
+        fill_cache(&left_behind);
+        let moved = sb.root.join("moved");
+        fill_cache(&moved);
+        fake_with_settings(&sb, tool, var, ask, clean, &left_behind);
+        fs::write(sb.home.join("settings"), moved.to_str().unwrap()).unwrap();
+
+        let out = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
+
+        assert!(out.status.success(), "{tool}\n{}", report(&out));
+        assert_eq!(entries(&moved), 0, "{tool}\n{}", report(&out));
+        assert_eq!(entries(&left_behind), 1, "{tool}\n{}", report(&out));
+        assert!(
+            text(&out.stdout).contains("Freed 64.00 KB"),
+            "{tool}\n{}",
+            report(&out)
+        );
+        let said = format!("its settings put the cache in {}", moved.display());
+        assert!(
+            text(&out.stdout).contains(&said),
+            "{tool}\n{}",
+            report(&out)
+        );
+        sb.cleanup();
+    }
+}
+
+#[test]
+fn test_a_folder_of_the_users_own_named_in_a_tools_settings_is_refused() {
+    for (tool, var, ask, clean, place) in SELF_CLEANING {
+        let sb = Sandbox::new("settings_name_documents");
+        let documents = sb.home.join("Documents");
+        fill_cache(&documents);
+        let default = sb.home.join(place);
+        fill_cache(&default);
+        fake_with_settings(&sb, tool, var, ask, clean, &default);
+        fs::write(sb.home.join("settings"), documents.to_str().unwrap()).unwrap();
+
+        let out = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
+
+        assert_eq!(entries(&documents), 1, "{tool}\n{}", report(&out));
+        assert_eq!(out.status.code(), Some(1), "{tool}\n{}", report(&out));
+        assert!(
+            text(&out.stdout).contains("it is your Documents folder"),
+            "{tool}\n{}",
+            report(&out)
+        );
+        assert!(
+            !sb.calls().lines().any(|line| line == clean),
+            "{tool}\n{}",
+            report(&out)
+        );
+        sb.cleanup();
+    }
+}
+
+/// A file system mounted inside uv's cache, and a fake uv that would empty the
+/// lot.
+const TOOL_CACHE_WITH_A_MOUNT: &str = r#"
+set -u
+umask 022
+BIN=$1; W=$2
+H=$W/home
+mkdir -p "$H/.cache/uv/mnt" "$H/.local/bin" "$W/source"
+echo precious > "$W/source/precious"
+head -c 100000 /dev/zero > "$H/.cache/uv/blob"
+mount --bind "$W/source" "$H/.cache/uv/mnt" || exit 90
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$HOME/calls"' \
+    '[ "$*" = "cache clean" ] && /bin/rm -rf "$HOME"/.cache/uv/*' 'exit 0' > "$H/.local/bin/uv"
+chmod 755 "$H/.local/bin/uv"
+echo "@@ run"
+env -i HOME="$H" PATH="$H/.local/bin" TERM=dumb NO_COLOR=1 "$BIN" --dev --yes 2>&1
+echo "status=$?"
+echo "@@ calls"
+cat "$H/calls"
+echo "@@ end"
+"#;
+
+#[test]
+fn test_a_tool_is_not_run_while_something_is_mounted_in_its_cache() {
+    let work = fs::canonicalize(scratch("tool_cache_mount")).unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_oxiclean"));
+    let Some(out) = in_private_mounts(TOOL_CACHE_WITH_A_MOUNT, &[exe, &work]) else {
+        remove_unmounted(&work);
+        return;
+    };
+    let shown = report(&out);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "the script itself failed:\n{shown}");
+    let (real, calls) = (section(&stdout, "run"), section(&stdout, "calls"));
+    let mounted = work.join("home/.cache/uv/mnt");
+    let line = format!("uv: {} is mounted inside its cache", mounted.display());
+    assert!(real.contains(&line), "{line}\n{shown}");
+    assert!(real.contains("status=0"), "{shown}");
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["cache dir"], "{shown}");
+    assert_eq!(
+        fs::read_to_string(work.join("source/precious")).unwrap(),
+        "precious\n"
+    );
+    remove_unmounted(&work);
+}
+
+/// A fake dotnet: where the packages are, what else `locals all` would empty,
+/// and a record of what it was asked and told.
+fn fake_dotnet(sb: &Sandbox, others: &[(&str, &Path)], listing_exits: i32) {
+    let packages = sb.home.join(".nuget/packages");
+    fill_cache(&packages);
+    let listed: String = others
+        .iter()
+        .map(|(name, path)| format!(" echo '{name}: {}';", path.display()))
+        .collect();
+    let script = format!(
+        "#!/bin/sh\n\
+         echo \"dotnet $*\" >> '{log}'\n\
+         case \"$*\" in\n\
+         'nuget locals global-packages --list') echo 'global-packages: {packages}/' ;;\n\
+         'nuget locals all --list'){listed} exit {listing_exits} ;;\n\
+         esac\n",
+        log = sb.log.display(),
+        packages = packages.display(),
+    );
+    write_exec(&sb.bin.join("dotnet"), &script);
+}
+
+/// A fake dotnet for tests that only care whether it was told to clear.
+fn fake_dotnet_logger(sb: &Sandbox) {
+    let script = format!(
+        "#!/bin/sh\necho \"dotnet $*\" >> '{}'\n\
+         [ \"$*\" = 'nuget locals all --list' ] && echo \"temp: $HOME/scratch\"\nexit 0\n",
+        sb.log.display()
+    );
+    write_exec(&sb.bin.join("dotnet"), &script);
+}
+
+const NUGET_CLEAR: &str = "dotnet nuget locals all --clear";
+
+#[test]
+fn test_nuget_is_not_cleared_where_something_else_it_empties_must_not_be() {
+    // `locals all --clear` empties more than the packages, wherever NuGet puts it.
+    let sb = Sandbox::new("nuget_others");
+    let pictures = sb.home.join("Pictures");
+    fixture::make_dirs(&pictures);
+    fs::write(pictures.join("photo"), "photo").unwrap();
+    fake_dotnet(&sb, &[("http-cache", &pictures)], 0);
+
+    let out = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
+
+    assert!(!sb.calls().contains(NUGET_CLEAR), "{}", report(&out));
+    assert!(
+        text(&out.stdout).contains("Not cleaning NuGet's http-cache"),
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
+#[test]
+fn test_nuget_is_left_alone_when_dotnet_does_not_say_what_else_it_empties() {
+    let sb = Sandbox::new("nuget_silent");
+    fake_dotnet(&sb, &[], 1);
+
+    let out = sb.oxiclean(&["--dev", "--yes", "--deep"]).output().unwrap();
+
+    assert!(!sb.calls().contains(NUGET_CLEAR), "{}", report(&out));
+    assert!(
+        text(&out.stdout).contains("dotnet did not say what it would empty"),
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
+#[test]
+fn test_a_scan_does_not_ask_dotnet_while_asking_would_remove_something() {
+    // The first `dotnet nuget` command of any kind removes an old `v3-cache`.
+    let sb = Sandbox::new("nuget_v3");
+    fill_cache(&sb.home.join(".local/share/NuGet/v3-cache"));
+    fake_dotnet(&sb, &[], 0);
+
+    let out = sb
+        .oxiclean(&["--dev", "--dry-run", "--deep"])
+        .output()
+        .unwrap();
+
+    assert_eq!(sb.calls(), "", "{}", report(&out));
+    assert!(text(&out.stdout).contains("nuget"), "{}", report(&out));
+    sb.cleanup();
+}
+
+const NUGET_CACHE_WITH_A_MOUNT: &str = r#"
+set -u
+umask 022
+BIN=$1; W=$2
+H=$W/home
+mkdir -p "$H/.nuget/packages" "$H/.local/bin" "$W/http/mnt" "$W/source"
+echo precious > "$W/source/precious"
+head -c 100000 /dev/zero > "$H/.nuget/packages/blob"
+mount --bind "$W/source" "$W/http/mnt" || exit 90
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$HOME/calls"' \
+    "[ \"\$*\" = 'nuget locals all --list' ] && echo 'http-cache: $W/http'" \
+    'exit 0' > "$H/.local/bin/dotnet"
+chmod 755 "$H/.local/bin/dotnet"
+echo "@@ run"
+env -i HOME="$H" PATH="$H/.local/bin" TERM=dumb NO_COLOR=1 "$BIN" --dev --yes --deep 2>&1
+echo "status=$?"
+echo "@@ calls"
+cat "$H/calls"
+echo "@@ end"
+"#;
+
+#[test]
+fn test_nuget_is_not_cleared_while_something_is_mounted_in_another_of_its_caches() {
+    let work = fs::canonicalize(scratch("nuget_mount")).unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_oxiclean"));
+    let Some(out) = in_private_mounts(NUGET_CACHE_WITH_A_MOUNT, &[exe, &work]) else {
+        remove_unmounted(&work);
+        return;
+    };
+    let shown = report(&out);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "the script itself failed:\n{shown}");
+    let (real, calls) = (section(&stdout, "run"), section(&stdout, "calls"));
+    let mounted = work.join("http/mnt");
+    let line = format!("nuget: {} is mounted inside its cache", mounted.display());
+    assert!(real.contains(&line), "{line}\n{shown}");
+    assert!(!calls.contains("--clear"), "{shown}");
+    remove_unmounted(&work);
+}
+
+#[test]
+fn test_a_tool_is_not_run_over_a_link_inside_its_cache() {
+    // The tool would empty what the link leads to, which nothing here checked.
+    for (tool, place, sub, clean) in [
+        ("pip", ".cache/pip", "http-v2", "pip cache purge"),
+        (
+            "composer",
+            ".cache/composer",
+            "files",
+            "composer clear-cache",
+        ),
+    ] {
+        let sb = Sandbox::new("linked_subfolder");
+        let cache = sb.home.join(place);
+        fill_cache(&cache);
+        let pictures = sb.home.join("Pictures");
+        fixture::make_dirs(&pictures);
+        fs::write(pictures.join("photo"), "photo").unwrap();
+        std::os::unix::fs::symlink(&pictures, cache.join(sub)).unwrap();
+        fake_logger(&sb, tool);
+
+        let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+        assert!(!sb.calls().contains(clean), "{tool}\n{}", report(&out));
+        assert!(
+            text(&out.stdout).contains("is a link, so it is left alone"),
+            "{tool}\n{}",
+            report(&out)
+        );
+        sb.cleanup();
+    }
+}
+
+/// A fake Composer whose settings put the downloaded files in `files`, and that
+/// empties what its variables name, as the real one does.
+fn fake_composer(sb: &Sandbox, cache: &Path, files: &Path) {
+    let script = "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+                  echo \"composer $*\" >> '@LOG@'\n\
+                  case \"$*\" in\n\
+                  'config --global --list --no-interaction')\n\
+                  echo '[cache-dir] @CACHE@'\n\
+                  echo '[cache-files-dir] @FILES@'\n\
+                  echo '[cache-repo-dir] {$cache-dir}/repo (@CACHE@/repo)'\n\
+                  echo '[cache-vcs-dir] @CACHE@/vcs' ;;\n\
+                  'clear-cache --no-interaction')\n\
+                  echo \"$COMPOSER_CACHE_FILES_DIR|$COMPOSER_CACHE_REPO_DIR|$COMPOSER_CACHE_VCS_DIR\" >> '@LOG@'\n\
+                  rm -rf \"${COMPOSER_CACHE_DIR:?}\"/* \"${COMPOSER_CACHE_FILES_DIR:?}\"/* ;;\n\
+                  esac\n"
+        .replace("@LOG@", sb.log.to_str().unwrap())
+        .replace("@CACHE@", cache.to_str().unwrap())
+        .replace("@FILES@", files.to_str().unwrap());
+    write_exec(&sb.bin.join("composer"), &script);
+}
+
+#[test]
+fn test_composer_empties_the_folders_its_settings_moved() {
+    let sb = Sandbox::new("composer_moved");
+    let cache = sb.home.join(".cache/composer");
+    fill_cache(&cache);
+    let files = sb.root.join("composer-files");
+    fill_cache(&files);
+    fake_composer(&sb, &cache, &files);
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(out.status.success(), "{}", report(&out));
+    assert_eq!(entries(&cache), 0, "{}", report(&out));
+    assert_eq!(entries(&files), 0, "{}", report(&out));
+    let told = format!("{}|{1}/repo|{1}/vcs", files.display(), cache.display());
+    assert!(
+        sb.calls().lines().any(|line| line == told),
+        "{told}\n{}\n{}",
+        sb.calls(),
+        report(&out)
+    );
+    assert!(
+        text(&out.stdout).contains("its settings put cache-files-dir in"),
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
+#[test]
+fn test_a_composer_setting_cannot_name_a_folder_that_is_not_a_cache() {
+    let sb = Sandbox::new("composer_documents");
+    let cache = sb.home.join(".cache/composer");
+    fill_cache(&cache);
+    let pictures = sb.home.join("Pictures");
+    fixture::make_dirs(&pictures);
+    fs::write(pictures.join("photo"), "photo").unwrap();
+    fake_composer(&sb, &cache, &pictures);
+
+    let out = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
+
+    assert!(pictures.join("photo").is_file(), "{}", report(&out));
+    assert!(!sb.calls().contains("clear-cache"), "{}", report(&out));
+    assert!(
+        text(&out.stdout).contains("Not cleaning composer's cache-files-dir"),
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
+#[test]
+fn test_the_tools_are_run_where_there_is_no_project() {
+    let sb = Sandbox::new("run_from_root");
+    fill_cache(&sb.home.join(".cache/uv"));
+    let script = format!("#!/bin/sh\necho \"$(pwd) $*\" >> '{}'\n", sb.log.display());
+    write_exec(&sb.bin.join("uv"), &script);
+
+    let out = sb
+        .oxiclean(&["--dev", "--yes"])
+        .current_dir(&sb.home)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        sb.calls().lines().collect::<Vec<_>>(),
+        ["/ cache dir", "/ cache clean"],
+        "{}",
+        report(&out)
+    );
+    sb.cleanup();
+}
+
 #[test]
 fn test_deno_is_not_asked_to_clean_and_keeps_what_scripts_store() {
     // `deno clean` empties the whole of DENO_DIR, and `location_data` with it:
@@ -1508,16 +1978,21 @@ fn test_what_builds_read_from_or_took_work_to_make_waits_for_deep() {
     let nuget = sb.home.join(".nuget/packages");
     fill_cache(&ccache);
     fill_cache(&nuget);
-    for tool in ["ccache", "dotnet", "gem"] {
+    for tool in ["ccache", "gem"] {
         fake_logger(&sb, tool);
     }
+    fake_dotnet_logger(&sb);
 
     let plain = sb.oxiclean(&["--dev", "--yes"]).output().unwrap();
     assert!(plain.status.success(), "{}", report(&plain));
     assert_eq!(
-        sb.calls(),
-        "",
-        "a plain --dev ran a tool:\n{}",
+        sb.calls().lines().collect::<Vec<_>>(),
+        [
+            "ccache --get-config cache_dir",
+            "dotnet nuget locals global-packages --list",
+            "dotnet nuget locals all --list",
+        ],
+        "a plain --dev did more than ask where the caches are:\n{}",
         report(&plain)
     );
     assert!(
@@ -1561,9 +2036,10 @@ fn test_ordinary_environment_settings_still_work() {
     for dir in [&pip, &composer, &nuget] {
         fill_cache(dir);
     }
-    for tool in ["pip", "composer", "dotnet"] {
+    for tool in ["pip", "composer"] {
         fake_logger(&sb, tool);
     }
+    fake_dotnet_logger(&sb);
 
     // GOPATH is a list; the first entry owns the module cache.
     let gopath = format!(

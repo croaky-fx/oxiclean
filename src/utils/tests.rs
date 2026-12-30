@@ -706,14 +706,23 @@ fn test_home_dir_exists() {
 
 #[test]
 fn test_capture_echo() {
-    let result = capture("echo", &["hello"]);
+    let result = capture_in_dir(Path::new("/"), "echo", &["hello"]);
     assert_eq!(result, Some("hello".to_string()));
 }
 
 #[test]
 fn test_capture_nonexistent() {
-    let result = capture("nonexistent_cmd_xyz", &[]);
+    let result = capture_in_dir(Path::new("/"), "nonexistent_cmd_xyz", &[]);
     assert!(result.is_none());
+}
+
+#[test]
+fn test_capture_runs_where_it_is_told_and_drops_what_a_failure_printed() {
+    let dir = TestDir::new("capture_at");
+    let here = capture_in_dir(&dir, "sh", &["-c", "pwd -P"]);
+    assert_eq!(here.map(PathBuf::from), Some(dir.to_path_buf()));
+    let failed = capture_in_dir(&dir, "sh", &["-c", "echo /looks/like/a/path; exit 1"]);
+    assert_eq!(failed, None);
 }
 
 #[test]
@@ -1496,18 +1505,42 @@ fn test_user_tier_child_gets_the_tool_defaults_and_other_tools_none() {
     assert_eq!(uv, host.unwrap_or_default());
 }
 
+/// [`run_user_quiet_in`] where the directory and the variables do not matter.
+fn quiet(paths: &OsStr, cmd: &str, args: &[&str]) -> bool {
+    run_user_quiet_in(paths, Path::new("/"), &[], false, cmd, args)
+}
+
+#[test]
+fn test_run_user_quiet_starts_the_tool_where_and_how_it_is_told() {
+    let dir = TestDir::new("quiet_at");
+    sh_as(&dir, "sh");
+    let set = [("OXI_PINNED", dir.join("cache"))];
+    // Both are what the child sees: a relative name is read from `at`, and the
+    // variable is in its environment.
+    let script = "printf %s \"$OXI_PINNED\" > seen";
+    let paths = dir.as_os_str();
+
+    assert!(run_user_quiet_in(
+        paths,
+        &dir,
+        &set,
+        false,
+        "sh",
+        &["-c", script]
+    ));
+
+    let seen = std::fs::read_to_string(dir.join("seen")).unwrap();
+    assert_eq!(PathBuf::from(seen), dir.join("cache"));
+}
+
 #[test]
 fn test_run_user_quiet_reports_the_tools_status() {
     let dir = TestDir::new("quiet_status");
     sh_as(&dir, "sh");
 
-    assert!(run_user_quiet_in(dir.as_os_str(), "sh", &["-c", "exit 0"]));
-    assert!(!run_user_quiet_in(dir.as_os_str(), "sh", &["-c", "exit 3"]));
-    assert!(!run_user_quiet_in(
-        dir.as_os_str(),
-        "oxiclean-no-such-tool",
-        &[]
-    ));
+    assert!(quiet(dir.as_os_str(), "sh", &["-c", "exit 0"]));
+    assert!(!quiet(dir.as_os_str(), "sh", &["-c", "exit 3"]));
+    assert!(!quiet(dir.as_os_str(), "oxiclean-no-such-tool", &[]));
 }
 
 #[test]
@@ -1577,9 +1610,9 @@ fn test_quiet_run_keeps_the_tools_chatter_off_stdout() {
     let dir = TestDir::new("quiet_chatter");
     sh_as(&dir, "sh");
     let noisy = "echo TOOL-CHATTER; echo TOOL-CHATTER >&2";
-    assert!(run_user_quiet_in(dir.as_os_str(), "sh", &["-c", noisy]));
+    assert!(quiet(dir.as_os_str(), "sh", &["-c", noisy]));
     let failing = "echo TOOL-COMPLAINT >&2; exit 1";
-    assert!(!run_user_quiet_in(dir.as_os_str(), "sh", &["-c", failing]));
+    assert!(!quiet(dir.as_os_str(), "sh", &["-c", failing]));
     println!("CHILD-RAN");
 }
 
@@ -2603,8 +2636,9 @@ fn test_a_run_answers_whether_the_tool_succeeded() {
     assert!(run_user("sh", &["-c", "exit 0"]));
     assert!(!run_user("sh", &["-c", "exit 3"]));
     assert!(!run_user("oxiclean-no-such-tool", &[]));
-    assert!(run_user_quiet("sh", &["-c", "exit 0"]));
-    assert!(!run_user_quiet("sh", &["-c", "exit 3"]));
+    let here = Path::new("/");
+    assert!(run_user_quiet(here, &[], "sh", &["-c", "exit 0"]));
+    assert!(!run_user_quiet(here, &[], "sh", &["-c", "exit 3"]));
     assert_eq!(
         capture_checked("sh", &["-c", "echo found"]).as_deref(),
         Some("found")
