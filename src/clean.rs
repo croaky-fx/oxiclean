@@ -26,7 +26,7 @@ use crate::utils;
 // Three kinds of command stay on the plain `utils::run`/`utils::sudo`, because
 // hiding them would cost the user something real rather than just noise:
 //
-//   1. Package *removal* (`pacman -Rns`, `apt-get autoremove`, `emerge
+//   1. Package *removal* (`pacman -Rn`, `apt-get autoremove`, `emerge
 //      --depclean`, ...) — destructive and slow. On a btrfs system with
 //      snapper hooks this takes tens of seconds; silence would read as a hang.
 //   2. Nix garbage collection — routinely runs for minutes.
@@ -2196,6 +2196,35 @@ fn show_orphans<S: AsRef<str>>(pkgs: &[S]) {
     }
 }
 
+/// Every package `pacman -Rs` would remove for `orphans`: them, and the
+/// dependencies nothing else needs. `None` when pacman cannot say.
+fn pacman_removal_set(orphans: &[&str]) -> Option<Vec<String>> {
+    let mut args = vec!["-Rs", "--print", "--print-format", "%n"];
+    args.extend(orphans);
+    match utils::list_trusted("pacman", &args, utils::WhenEmpty::Exit1) {
+        utils::Listing::Found(out) => Some(out.lines().map(str::to_string).collect()),
+        utils::Listing::Nothing | utils::Listing::Failed => None,
+    }
+}
+
+/// The packages of `all` that the list of orphans did not name.
+fn show_taken_along(orphans: &[&str], all: &[String]) {
+    let more: Vec<&String> = all
+        .iter()
+        .filter(|pkg| !orphans.contains(&pkg.as_str()))
+        .collect();
+    if more.is_empty() {
+        return;
+    }
+    utils::info(&format!(
+        "Removing them also removes {} package(s) that only they needed:",
+        more.len()
+    ));
+    for pkg in more {
+        utils::plain(&format!("      {} {pkg}", "\u{2022}".dimmed()));
+    }
+}
+
 /// The rule under the header of a zypper table: dashes, and a plus where one
 /// column ends and the next begins.
 fn is_zypper_rule(line: &str) -> bool {
@@ -2299,13 +2328,25 @@ pub fn orphans(distro: &Distro, dry_run: bool, yes: bool) -> u64 {
             };
             let pkgs: Vec<&str> = out.lines().collect();
             show_orphans(&pkgs);
+            // Removing them recursively takes what only they needed as well,
+            // and nobody can agree to that without seeing it.
+            let Some(all) = pacman_removal_set(&pkgs) else {
+                utils::error(
+                    "Could not list what removing them takes along (pacman -Rs --print \
+                     failed), so nothing was removed",
+                );
+                return 0;
+            };
+            show_taken_along(&pkgs, &all);
             if dry_run {
                 utils::info("[DRY RUN] Would remove above packages");
                 return 0;
             }
             if may_remove_orphans(yes) {
-                let mut args: Vec<&str> = vec!["-Rns", "--noconfirm"];
-                args.extend(&pkgs);
+                // No `-s`: the packages named above and no others, or nothing at
+                // all if what needs what has changed since they were listed.
+                let mut args: Vec<&str> = vec!["-Rn", "--noconfirm"];
+                args.extend(all.iter().map(String::as_str));
                 if utils::sudo("pacman", &args) {
                     utils::success("Orphans removed");
                 } else {

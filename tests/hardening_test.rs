@@ -3188,9 +3188,13 @@ fn test_a_machine_does_not_show_the_nix_store_of_the_one_it_runs_on() {
 // What a distribution's orphaned packages are asked about, run on a made-up
 // one: the question, `--yes`, and `--json`, which has no one to ask.
 
-/// A pacman that knows two orphans and writes down what it is asked.
+/// A pacman that knows two orphans, one of which alone needs `libfoo`, and
+/// writes down what it is asked.
 const ARCH_PACMAN: &str = r#"echo "pacman $*" >> "$FAKE_LOG"
-case "$1" in -Qdtq) printf 'foo\nbar\n' ;; esac
+case "$1" in
+-Qdtq) printf 'foo\nbar\n' ;;
+-Rs) printf 'foo\nbar\nlibfoo\n' ;;
+esac
 "#;
 
 /// What `zypper packages --unneeded` prints for two packages: two lines before
@@ -3223,7 +3227,8 @@ fn suse_zypper(before: &str, after: &str) -> String {
     )
 }
 
-const ARCH_REMOVAL: &str = "pacman -Rns --noconfirm foo bar";
+const ARCH_PREVIEW: &str = "pacman -Rs --print --print-format %n foo bar";
+const ARCH_REMOVAL: &str = "pacman -Rn --noconfirm foo bar libfoo";
 const SUSE_LISTING: &str = "zypper packages --unneeded";
 const SUSE_REMOVAL: &str = "zypper remove -y foo bar";
 
@@ -3249,14 +3254,14 @@ fn suse_machine_with(name: &str, before: &str, after: &str) -> Machine {
 }
 
 /// `--json` with nothing to say yes with: not removed, and said as a failure.
-fn assert_not_removed_for_want_of_a_yes(out: &Output, machine: &Machine, listing: &str) {
+fn assert_not_removed_for_want_of_a_yes(out: &Output, machine: &Machine, asked: &[&str]) {
     let shown = report(out);
     assert_eq!(out.status.code(), Some(1), "{shown}");
     let doc = one_document(out);
     assert_eq!(doc["status"], "error", "{shown}");
     let message = doc["errors"][0]["message"].as_str().unwrap_or_default();
     assert!(message.contains("--yes"), "{shown}");
-    assert_eq!(machine.calls(), [listing], "nothing is removed:\n{shown}");
+    assert_eq!(machine.calls(), asked, "nothing is removed:\n{shown}");
 }
 
 #[test]
@@ -3266,13 +3271,13 @@ fn test_json_alone_removes_no_orphans_and_says_so() {
     let Some(out) = machine.run(&["--orphans", "--json"], "y\ny\n") else {
         return;
     };
-    assert_not_removed_for_want_of_a_yes(&out, &machine, "pacman -Qdtq");
+    assert_not_removed_for_want_of_a_yes(&out, &machine, &["pacman -Qdtq", ARCH_PREVIEW]);
 
     let machine = suse_machine("orphans_suse_json");
     let Some(out) = machine.run(&["--orphans", "--json"], "y\ny\n") else {
         return;
     };
-    assert_not_removed_for_want_of_a_yes(&out, &machine, SUSE_LISTING);
+    assert_not_removed_for_want_of_a_yes(&out, &machine, &[SUSE_LISTING]);
 }
 
 #[test]
@@ -3288,7 +3293,7 @@ fn test_yes_removes_the_orphans_with_json_or_without() {
         assert!(out.status.success(), "{flags:?}: {}", report(&out));
         assert_eq!(
             machine.calls(),
-            ["pacman -Qdtq", ARCH_REMOVAL],
+            ["pacman -Qdtq", ARCH_PREVIEW, ARCH_REMOVAL],
             "{flags:?}: {}",
             report(&out)
         );
@@ -3342,7 +3347,37 @@ fn test_a_dry_run_asks_nothing_and_removes_nothing() {
         return;
     };
     assert!(out.status.success(), "{}", report(&out));
-    assert_eq!(machine.calls(), ["pacman -Qdtq"], "{}", report(&out));
+    assert_eq!(
+        machine.calls(),
+        ["pacman -Qdtq", ARCH_PREVIEW],
+        "{}",
+        report(&out)
+    );
+}
+
+#[test]
+fn test_orphans_stay_when_pacman_cannot_say_what_they_take_along() {
+    let machine = Machine::new(
+        "orphans_no_preview",
+        "ID=arch\nPRETTY_NAME=\"Arch Linux\"\n",
+    );
+    machine.tool(
+        "pacman",
+        &ARCH_PACMAN.replace(
+            "-Rs) printf 'foo\\nbar\\nlibfoo\\n' ;;",
+            "-Rs) echo 'error: failed to prepare transaction' >&2; exit 1 ;;",
+        ),
+    );
+    let Some(out) = machine.run(&["--orphans", "--yes"], "") else {
+        return;
+    };
+    let shown = report(&out);
+    assert_eq!(out.status.code(), Some(1), "{shown}");
+    assert!(
+        text(&out.stdout).contains("so nothing was removed"),
+        "{shown}"
+    );
+    assert_eq!(machine.calls(), ["pacman -Qdtq", ARCH_PREVIEW], "{shown}");
 }
 
 #[test]
@@ -3361,9 +3396,18 @@ fn test_a_dry_run_on_opensuse_names_the_orphans_and_removes_nothing() {
 
 #[test]
 fn test_the_orphans_are_named_before_a_person_is_asked() {
-    for (machine, listing) in [
-        (arch_machine("orphans_named_arch"), "pacman -Qdtq"),
-        (suse_machine("orphans_named_suse"), SUSE_LISTING),
+    for (machine, asked, along) in [
+        // Arch takes what only the orphans needed with them: named too.
+        (
+            arch_machine("orphans_named_arch"),
+            &["pacman -Qdtq", ARCH_PREVIEW][..],
+            Some("libfoo"),
+        ),
+        (
+            suse_machine("orphans_named_suse"),
+            &[SUSE_LISTING][..],
+            None,
+        ),
     ] {
         let Some(out) = machine.run(&["--orphans"], "n\n") else {
             return;
@@ -3372,13 +3416,13 @@ fn test_the_orphans_are_named_before_a_person_is_asked() {
         assert!(out.status.success(), "{shown}");
         let said = text(&out.stdout);
         let question = said.find("Remove orphaned packages?").expect(&shown);
-        for name in ["foo", "bar"] {
+        for name in ["foo", "bar"].into_iter().chain(along) {
             let at = said
                 .find(name)
                 .unwrap_or_else(|| panic!("{name} is not named:\n{shown}"));
             assert!(at < question, "{name} comes after the question:\n{shown}");
         }
-        assert_eq!(machine.calls(), [listing], "{shown}");
+        assert_eq!(machine.calls(), asked, "{shown}");
     }
 }
 
@@ -3835,7 +3879,11 @@ fn test_root_in_a_home_that_is_not_roots_starts_no_tool_that_works_in_it() {
 
     // Neither the AUR helper nor flatpak was started, and what is root's own,
     // the orphaned packages, was removed.
-    assert_eq!(machine.calls(), ["pacman -Qdtq", ARCH_REMOVAL], "{shown}");
+    assert_eq!(
+        machine.calls(),
+        ["pacman -Qdtq", ARCH_PREVIEW, ARCH_REMOVAL],
+        "{shown}"
+    );
 }
 
 #[test]
