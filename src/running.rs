@@ -232,7 +232,7 @@ impl Process {
         }
         let id = |path: &Path| fs::metadata(path).ok().map(|md| (md.dev(), md.ino()));
         binary
-            .and_then(&id)
+            .and_then(id)
             .is_some_and(|wanted| id(&exe) == Some(wanted))
     }
 
